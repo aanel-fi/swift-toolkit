@@ -500,13 +500,17 @@ struct ContinuousPaginationViewTests {
         )
 
         paginationView.reloadAtIndex(0, location: .start, pageCount: 3, readingProgression: .ltr)
-        try? await Task.sleep(nanoseconds: 200_000_000)
+        // The reload has settled once it has reported its restore and then
+        // stays quiet: its preload emissions come after the restore.
+        await waitUntil { delegate.recordedCauses.contains(.restore) }
+        await waitForQuiet(delegate)
 
         delegate.reset()
         let page = paginationView.loadedViews[0] as? TestContinuousPageView
         #expect(page != nil)
         page?.aanelSimulateHeightChange(to: 900)
-        try? await Task.sleep(nanoseconds: 100_000_000)
+        await waitUntil { !delegate.recordedCauses.isEmpty }
+        await waitForQuiet(delegate)
 
         #expect(delegate.recordedCauses == [.settle])
         #expect(delegate.unlabelledCallCount == 0)
@@ -536,7 +540,8 @@ struct ContinuousPaginationViewTests {
         )
 
         paginationView.reloadAtIndex(0, location: .start, pageCount: 3, readingProgression: .ltr)
-        try? await Task.sleep(nanoseconds: 200_000_000)
+        await waitUntil { delegate.recordedCauses.contains(.restore) }
+        await waitForQuiet(delegate)
 
         #expect(delegate.recordedCauses.contains(.restore))
         // Every emission travelled the labelled channel, so nothing reached a
@@ -545,7 +550,8 @@ struct ContinuousPaginationViewTests {
 
         delegate.reset()
         let didJump = await paginationView.goToIndex(2, location: .start, options: .none)
-        try? await Task.sleep(nanoseconds: 100_000_000)
+        await waitUntil { delegate.recordedCauses.contains(.unspecified) }
+        await waitForQuiet(delegate)
 
         #expect(didJump)
         #expect(delegate.recordedCauses.contains(.unspecified))
@@ -577,6 +583,36 @@ private func makePaginationView(delegate: TestPaginationDelegate, frame: CGRect)
     paginationView.layoutIfNeeded()
     return paginationView
 
+}
+
+/// Returns when `condition` holds, or after `timeoutNanoseconds`; the caller's
+/// expectations then fail on their own. Polls the main actor every 10 ms.
+@MainActor
+private func waitUntil(timeoutNanoseconds: UInt64 = 5_000_000_000, _ condition: () -> Bool) async {
+    var waited: UInt64 = 0
+    while !condition(), waited < timeoutNanoseconds {
+        try? await Task.sleep(nanoseconds: 10_000_000)
+        waited += 10_000_000
+    }
+}
+
+/// Returns once the delegate has recorded no new emission for `quietNanoseconds`,
+/// or after `timeoutNanoseconds`.
+@MainActor
+private func waitForQuiet(
+    _ delegate: TestPaginationDelegate,
+    quietNanoseconds: UInt64 = 200_000_000,
+    timeoutNanoseconds: UInt64 = 5_000_000_000
+) async {
+    var count = delegate.recordedCauses.count
+    var still: UInt64 = 0
+    var waited: UInt64 = 0
+    while still < quietNanoseconds, waited < timeoutNanoseconds {
+        try? await Task.sleep(nanoseconds: 10_000_000)
+        waited += 10_000_000
+        let now = delegate.recordedCauses.count
+        if now == count { still += 10_000_000 } else { count = now; still = 0 }
+    }
 }
 
 private final class TestPaginationDelegate: PaginationViewDelegate {
