@@ -315,6 +315,7 @@ final class ContinuousPaginationView: UIView, Loggable, PaginationContainerView 
         // the surface mid-flight — never fight the user.
         let animated = options.animated && !UIAccessibility.isReduceMotionEnabled
         aanelUserInterrupted = false
+        var aanelLastTargetY: CGFloat?
         for pass in 0 ..< 3 {
             let nearY: CGFloat? = {
                 guard case .locator = location else { return nil }
@@ -384,6 +385,7 @@ final class ContinuousPaginationView: UIView, Loggable, PaginationContainerView 
             // aanel: locator centring lives in the spread's targetYOffset
             // (sentence mass at 50% viewport); resolved offsets arrive final.
             let targetY = clampYOffset(baseOffset + localOffset)
+            aanelLastTargetY = targetY
 
             if abs(scrollView.contentOffset.y - targetY) <= 2 {
                 if provisional {
@@ -420,7 +422,14 @@ final class ContinuousPaginationView: UIView, Loggable, PaginationContainerView 
                 return !provisional
             }
 
-            await setContentOffset(CGPoint(x: 0, y: targetY), animated: animated)
+            await setContentOffset(
+                CGPoint(x: 0, y: targetY),
+                animated: Self.aanelJumpAnimates(
+                    distance: targetY - scrollView.contentOffset.y,
+                    viewportHeight: scrollView.bounds.height,
+                    animated: animated
+                )
+            )
 
             if aanelUserInterrupted {
                 break
@@ -431,6 +440,14 @@ final class ContinuousPaginationView: UIView, Loggable, PaginationContainerView 
                 delegate?.paginationViewDidUpdateViews(self, aanelCause: aanelCause)
                 return false
             }
+        }
+        // aanel: the passes can run out with the surface still away from the
+        // target; that is not a landing.
+        if !aanelUserInterrupted, let aanelLastTargetY,
+           abs(scrollView.contentOffset.y - aanelLastTargetY) > 2 {
+            updateCurrentIndexFromViewport()
+            delegate?.paginationViewDidUpdateViews(self, aanelCause: aanelCause)
+            return false
         }
         updateCurrentIndexFromViewport()
         delegate?.paginationViewDidUpdateViews(self, aanelCause: aanelCause)
@@ -579,6 +596,16 @@ final class ContinuousPaginationView: UIView, Loggable, PaginationContainerView 
         guard above > 0 else { return 0 }
         let fraction = min(above / oldHeight, 1)
         return (newHeight - oldHeight) * fraction
+    }
+
+    /// aanel: whether a jump of `distance` scrolls with animation. A target
+    /// more than two screens away lands without it. A long animated scroll
+    /// moves the window through the pages on its way, which can unload the
+    /// target, and its frames write over the offset moves `updatePageHeight`
+    /// makes for pages above that re-measure in flight, so it ends past the
+    /// target.
+    static func aanelJumpAnimates(distance: CGFloat, viewportHeight: CGFloat, animated: Bool) -> Bool {
+        animated && abs(distance) <= viewportHeight * 2
     }
 
     private func updatePageHeight(at index: Int) {
