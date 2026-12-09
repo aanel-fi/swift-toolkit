@@ -472,11 +472,12 @@ struct ContinuousPaginationViewTests {
     /// classifying by exclusion ("everything else is the user") calls each one
     /// a user scroll and detaches read-along.
     ///
-    /// Driven through `onPreferredHeightChange` AFTER the reload has settled,
-    /// so `updatePageHeight` is the only emitter in the window and the oracle
-    /// is an equality rather than a `contains` — a `contains(.settle)` here
-    /// would also be satisfied by the preload-window emission and would stay
-    /// green if this call site lost its label.
+    /// Driven through `onPreferredHeightChange` AFTER the reload has settled
+    /// (its restore reported, then no emission for a while), so the first
+    /// emission after the change is `updatePageHeight`'s and the oracle is that
+    /// first emission, not a `contains`: a page that loads after the change
+    /// emits its own `.settle` later, which a `contains(.settle)` would accept
+    /// even if this call site lost its label.
     @MainActor
     @Test("a late page height re-resolution reports itself as a settle")
     func labelsTheHeightReResolution() async {
@@ -510,9 +511,8 @@ struct ContinuousPaginationViewTests {
         #expect(page != nil)
         page?.aanelSimulateHeightChange(to: 900)
         await waitUntil { !delegate.recordedCauses.isEmpty }
-        await waitForQuiet(delegate)
 
-        #expect(delegate.recordedCauses == [.settle])
+        #expect(delegate.recordedCauses.first == .settle, "recorded: \(delegate.recordedCauses)")
         #expect(delegate.unlabelledCallCount == 0)
     }
 
