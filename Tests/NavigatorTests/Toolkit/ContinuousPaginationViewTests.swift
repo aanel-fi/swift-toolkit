@@ -501,10 +501,11 @@ struct ContinuousPaginationViewTests {
         )
 
         paginationView.reloadAtIndex(0, location: .start, pageCount: 3, readingProgression: .ltr)
-        // The reload has settled once it has reported its restore and then
-        // stays quiet: its preload emissions come after the restore.
+        // The reload has settled once it has reported its restore and no
+        // emission has come for longer than a page takes to load, so no page
+        // load from the reload is still on its way.
         await waitUntil { delegate.recordedCauses.contains(.restore) }
-        await waitForQuiet(delegate)
+        await waitForQuiet(delegate, quietNanoseconds: max(200_000_000, loadDelayNanoseconds + 100_000_000))
 
         delegate.reset()
         let page = paginationView.loadedViews[0] as? TestContinuousPageView
