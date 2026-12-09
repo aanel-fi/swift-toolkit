@@ -16,8 +16,9 @@ env:
   DEVELOPER_DIR: /Applications/Xcode_16.4.app/Contents/Developer
 
 # Äänel fork: on a PR into aanel-main-*, Playground, Lint and both
-# Integration jobs are skipped. They check upstream release setup and need the
-# LCP secret; aanel-checks.yml builds and tests those PRs.
+# Integration jobs are skipped: Playground checks upstream release setup, Lint
+# fails on swiftformat output in untouched upstream files, and the Integration
+# jobs need the LCP secret. aanel-checks.yml builds and tests those PRs.
 jobs:
   build:
     name: Build
