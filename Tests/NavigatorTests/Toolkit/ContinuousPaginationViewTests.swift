@@ -594,7 +594,11 @@ private final class TestPaginationDelegate: PaginationViewDelegate {
             locatorTargetOffset: locatorTargetOffset,
             locatorFailuresBeforeSuccess: locatorFailuresBeforeSuccess
         )
-        view.onTargetResolve = { [weak self] in self?.onTargetResolve?(index) }
+        view.onTargetResolve = { [weak self] in
+            guard let hook = self?.onTargetResolve else { return false }
+            hook(index)
+            return true
+        }
         return view
     }
 
@@ -634,7 +638,9 @@ private final class TestContinuousPageView: UIView, ContinuousPageView {
     let loadDelayNanoseconds: UInt64
     let locatorTargetOffset: CGFloat?
     var remainingLocatorFailures: Int
-    var onTargetResolve: (() -> Void)?
+    /// Returns whether a test hook ran, so that only a test with a hook pays
+    /// the wait below.
+    var onTargetResolve: (() -> Bool)?
 
     init(
         height: CGFloat,
@@ -681,8 +687,7 @@ private final class TestContinuousPageView: UIView, ContinuousPageView {
     // fixture were dead code and no test in the repo ever drove a page view's
     // target-offset path.
     func targetYOffset(for location: PageLocation, viewportHeight: CGFloat, nearY: CGFloat?) async -> CGFloat? {
-        if let onTargetResolve {
-            onTargetResolve()
+        if onTargetResolve?() == true {
             // The container applies a height change on the next main-queue
             // turn; a real resolve awaits JavaScript for longer than that.
             try? await Task.sleep(nanoseconds: 20_000_000)
