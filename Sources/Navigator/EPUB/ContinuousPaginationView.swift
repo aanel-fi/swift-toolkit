@@ -308,9 +308,9 @@ final class ContinuousPaginationView: UIView, Loggable, PaginationContainerView 
         }
 
         // aanel-converge: freshly loaded neighbours can re-measure DURING the
-        // animated scroll; the compensation in updatePageHeight interrupts the
-        // animation (resuming the waiter), which would otherwise land us on a
-        // stale target. Re-resolve and re-animate until the landing is stable
+        // animated scroll; the compensation in updatePageHeight resumes the
+        // waiter, but UIKit's animation keeps running to its old absolute
+        // target. Re-resolve and re-target until the landing is stable
         // (heights settle after one or two passes), unless the user grabbed
         // the surface mid-flight — never fight the user.
         let animated = options.animated && !UIAccessibility.isReduceMotionEnabled
@@ -640,12 +640,12 @@ final class ContinuousPaginationView: UIView, Loggable, PaginationContainerView 
         )
         if aanelShift != 0 {
             isAdjustingContentOffset = true
-            // aanel: a direct contentOffset write CANCELS an in-flight
-            // animated setContentOffset without ever firing
-            // scrollViewDidEndScrollingAnimation — resume the waiter first, or
-            // goToIndex hangs on its continuation and the navigator is stuck
-            // in .jumping, silently rejecting every later navigation. The
-            // convergence loop in goToIndex re-targets after the interrupt.
+            // aanel: a direct contentOffset write does NOT cancel an in-flight
+            // animated setContentOffset: its later frames write over this
+            // shift. Resume the waiter first, or goToIndex can hang on its
+            // continuation and the navigator stays in .jumping, silently
+            // rejecting every later navigation. The convergence loop in
+            // goToIndex re-targets after the interrupt.
             scrollAnimationContinuation?.resume()
             scrollAnimationContinuation = nil
             // aanel-drift-glide: while the animator owns contentOffset a
