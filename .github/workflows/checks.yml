@@ -15,10 +15,10 @@ env:
   commit_sha: ${{ github.sha }}
   DEVELOPER_DIR: /Applications/Xcode_16.4.app/Contents/Developer
 
-# Äänel fork: on a PR into aanel-main-*, Playground, Lint and both
-# Integration jobs are skipped: Playground checks upstream release setup, Lint
-# fails on swiftformat output in untouched upstream files, and the Integration
-# jobs need the LCP secret. aanel-checks.yml builds and tests those PRs.
+# Äänel fork: on a PR into aanel-main-*, three jobs are skipped. Playground
+# fails on its committed XcodeGen version stamp, Lint on swiftformat output in
+# files the PR does not touch, and Integration (Swift Package Manager) resolves
+# the PR's commit from readium/swift-toolkit, which has no fork commits.
 jobs:
   build:
     name: Build
@@ -132,7 +132,7 @@ jobs:
   int-dev:
     name: Integration (Local)
     runs-on: macos-15
-    if: ${{ !github.event.pull_request.draft && !startsWith(github.base_ref, 'aanel-main-') }}
+    if: ${{ !github.event.pull_request.draft }}
     defaults:
       run:
         working-directory: TestApp
