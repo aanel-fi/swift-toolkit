@@ -642,10 +642,10 @@ final class ContinuousPaginationView: UIView, Loggable, PaginationContainerView 
             isAdjustingContentOffset = true
             // aanel: a direct contentOffset write does NOT cancel an in-flight
             // animated setContentOffset: its later frames write over this
-            // shift. Resume the waiter first, or goToIndex can hang on its
-            // continuation and the navigator stays in .jumping, silently
-            // rejecting every later navigation. The convergence loop in
-            // goToIndex re-targets after the interrupt.
+            // shift. Resume the waiter here so goToIndex re-targets now
+            // instead of waiting for the stale animation to end; if that
+            // animation never reports its end, the waiter would never resume
+            // and the navigator would stay in .jumping.
             scrollAnimationContinuation?.resume()
             scrollAnimationContinuation = nil
             // aanel-drift-glide: while the animator owns contentOffset a
