@@ -480,7 +480,20 @@ struct ContinuousPaginationViewTests {
     @MainActor
     @Test("a late page height re-resolution reports itself as a settle")
     func labelsTheHeightReResolution() async {
-        let delegate = TestPaginationDelegate(pageHeights: [600, 500, 700])
+        await expectHeightReResolutionIsASettle(loadDelayNanoseconds: 0)
+    }
+
+    /// aanel: the same, with pages that take 300 ms to load: what a slow test
+    /// runner does to the reload's own emissions.
+    @MainActor
+    @Test("a late page height re-resolution reports itself as a settle, with slow page loads")
+    func labelsTheHeightReResolutionWithSlowLoads() async {
+        await expectHeightReResolutionIsASettle(loadDelayNanoseconds: 300_000_000)
+    }
+
+    @MainActor
+    private func expectHeightReResolutionIsASettle(loadDelayNanoseconds: UInt64) async {
+        let delegate = TestPaginationDelegate(pageHeights: [600, 500, 700], loadDelayNanoseconds: loadDelayNanoseconds)
         let paginationView = makePaginationView(
             delegate: delegate,
             frame: CGRect(x: 0, y: 0, width: 320, height: 400)
