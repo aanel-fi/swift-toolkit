@@ -75,6 +75,26 @@ struct ContinuousPaginationViewTests {
     }
 
     @MainActor
+    @Test("a jump within two screens animates when asked")
+    func nearJumpAnimates() {
+        #expect(ContinuousPaginationView.aanelJumpAnimates(distance: 800, viewportHeight: 400, animated: true))
+        #expect(ContinuousPaginationView.aanelJumpAnimates(distance: -800, viewportHeight: 400, animated: true))
+    }
+
+    @MainActor
+    @Test("a jump further than two screens lands without animation, in either direction")
+    func farJumpDoesNotAnimate() {
+        #expect(!ContinuousPaginationView.aanelJumpAnimates(distance: 801, viewportHeight: 400, animated: true))
+        #expect(!ContinuousPaginationView.aanelJumpAnimates(distance: -26000, viewportHeight: 874, animated: true))
+    }
+
+    @MainActor
+    @Test("a jump asked without animation never animates")
+    func unanimatedJumpStaysUnanimated() {
+        #expect(!ContinuousPaginationView.aanelJumpAnimates(distance: 10, viewportHeight: 400, animated: false))
+    }
+
+    @MainActor
     @Test("goToIndex end aligns the trailing edge of a tall page")
     func goToIndexEnd() async {
         let delegate = TestPaginationDelegate(pageHeights: [600, 500])
