@@ -129,6 +129,45 @@ struct ContinuousPaginationViewTests {
         #expect(abs(paginationView.viewportRect.minY - 400) < 0.5)
     }
 
+    /// aanel r19: each converge pass resolves its target through an await. A
+    /// page above the target that reports its real height during that await
+    /// moves the target page's start; the height compensation moves the
+    /// surface with it. The pass must add the resolved offset to the start as
+    /// it is AFTER the await. Adding it to the start read before the await
+    /// lands the surface by the growth too high, inside the page above, and
+    /// three passes of growth run out the loop with `true` returned there.
+    @MainActor
+    @Test("a page above that grows during every target resolve still lands on the target page's start")
+    func growthAboveDuringResolveLandsOnTheLiveStart() async {
+        let delegate = TestPaginationDelegate(pageHeights: [500, 500, 500, 500])
+        let paginationView = makePaginationView(
+            delegate: delegate,
+            frame: CGRect(x: 0, y: 0, width: 320, height: 400)
+        )
+
+        paginationView.reloadAtIndex(0, location: .start, pageCount: 4, readingProgression: .ltr)
+        try? await Task.sleep(nanoseconds: 100_000_000)
+        let above = paginationView.loadedViews[1] as? TestContinuousPageView
+        #expect(above != nil)
+
+        var resolves = 0
+        delegate.onTargetResolve = { index in
+            guard index == 2, let above else { return }
+            resolves += 1
+            above.aanelSimulateHeightChange(to: above.height + 500)
+        }
+        let didJump = await paginationView.goToIndex(2, location: .start, options: .none)
+        delegate.onTargetResolve = nil
+        try? await Task.sleep(nanoseconds: 100_000_000)
+
+        // Page 0 keeps 500; page 1 grew by 500 on each resolve.
+        let liveStart = 500 + (above?.height ?? 0)
+        #expect(resolves >= 1)
+        #expect(didJump)
+        #expect(abs(paginationView.viewportRect.minY - liveStart) < 0.5)
+        #expect(paginationView.currentIndex == 2)
+    }
+
     @MainActor
     @Test("explicit jump cancels stale reload navigation")
     func explicitJumpCancelsStaleReloadNavigation() async {
@@ -433,30 +472,48 @@ struct ContinuousPaginationViewTests {
     /// classifying by exclusion ("everything else is the user") calls each one
     /// a user scroll and detaches read-along.
     ///
-    /// Driven through `onPreferredHeightChange` AFTER the reload has settled,
-    /// so `updatePageHeight` is the only emitter in the window and the oracle
-    /// is an equality rather than a `contains` — a `contains(.settle)` here
-    /// would also be satisfied by the preload-window emission and would stay
-    /// green if this call site lost its label.
+    /// Driven through `onPreferredHeightChange` AFTER the reload has settled
+    /// (its restore reported, then no emission for a while), so the first
+    /// emission after the change is `updatePageHeight`'s and the oracle is that
+    /// first emission, not a `contains`: a page that loads after the change
+    /// emits its own `.settle` later, which a `contains(.settle)` would accept
+    /// even if this call site lost its label.
     @MainActor
     @Test("a late page height re-resolution reports itself as a settle")
     func labelsTheHeightReResolution() async {
-        let delegate = TestPaginationDelegate(pageHeights: [600, 500, 700])
+        await expectHeightReResolutionIsASettle(loadDelayNanoseconds: 0)
+    }
+
+    /// aanel: the same, with pages that take 300 ms to load: what a slow test
+    /// runner does to the reload's own emissions.
+    @MainActor
+    @Test("a late page height re-resolution reports itself as a settle, with slow page loads")
+    func labelsTheHeightReResolutionWithSlowLoads() async {
+        await expectHeightReResolutionIsASettle(loadDelayNanoseconds: 300_000_000)
+    }
+
+    @MainActor
+    private func expectHeightReResolutionIsASettle(loadDelayNanoseconds: UInt64) async {
+        let delegate = TestPaginationDelegate(pageHeights: [600, 500, 700], loadDelayNanoseconds: loadDelayNanoseconds)
         let paginationView = makePaginationView(
             delegate: delegate,
             frame: CGRect(x: 0, y: 0, width: 320, height: 400)
         )
 
         paginationView.reloadAtIndex(0, location: .start, pageCount: 3, readingProgression: .ltr)
-        try? await Task.sleep(nanoseconds: 200_000_000)
+        // The reload has settled once it has reported its restore and no
+        // emission has come for longer than a page takes to load, so no page
+        // load from the reload is still on its way.
+        await waitUntil { delegate.recordedCauses.contains(.restore) }
+        await waitForQuiet(delegate, quietNanoseconds: max(200_000_000, loadDelayNanoseconds + 100_000_000))
 
         delegate.reset()
         let page = paginationView.loadedViews[0] as? TestContinuousPageView
         #expect(page != nil)
         page?.aanelSimulateHeightChange(to: 900)
-        try? await Task.sleep(nanoseconds: 100_000_000)
+        await waitUntil { !delegate.recordedCauses.isEmpty }
 
-        #expect(delegate.recordedCauses == [.settle])
+        #expect(delegate.recordedCauses.first == .settle, "recorded: \(delegate.recordedCauses)")
         #expect(delegate.unlabelledCallCount == 0)
     }
 
@@ -484,7 +541,8 @@ struct ContinuousPaginationViewTests {
         )
 
         paginationView.reloadAtIndex(0, location: .start, pageCount: 3, readingProgression: .ltr)
-        try? await Task.sleep(nanoseconds: 200_000_000)
+        await waitUntil { delegate.recordedCauses.contains(.restore) }
+        await waitForQuiet(delegate)
 
         #expect(delegate.recordedCauses.contains(.restore))
         // Every emission travelled the labelled channel, so nothing reached a
@@ -493,7 +551,8 @@ struct ContinuousPaginationViewTests {
 
         delegate.reset()
         let didJump = await paginationView.goToIndex(2, location: .start, options: .none)
-        try? await Task.sleep(nanoseconds: 100_000_000)
+        await waitUntil { delegate.recordedCauses.contains(.unspecified) }
+        await waitForQuiet(delegate)
 
         #expect(didJump)
         #expect(delegate.recordedCauses.contains(.unspecified))
@@ -527,11 +586,44 @@ private func makePaginationView(delegate: TestPaginationDelegate, frame: CGRect)
 
 }
 
+/// Returns when `condition` holds, or after `timeoutNanoseconds`; the caller's
+/// expectations then fail on their own. Polls the main actor every 10 ms.
+@MainActor
+private func waitUntil(timeoutNanoseconds: UInt64 = 5_000_000_000, _ condition: () -> Bool) async {
+    var waited: UInt64 = 0
+    while !condition(), waited < timeoutNanoseconds {
+        try? await Task.sleep(nanoseconds: 10_000_000)
+        waited += 10_000_000
+    }
+}
+
+/// Returns once the delegate has recorded no new emission for `quietNanoseconds`,
+/// or after `timeoutNanoseconds`.
+@MainActor
+private func waitForQuiet(
+    _ delegate: TestPaginationDelegate,
+    quietNanoseconds: UInt64 = 200_000_000,
+    timeoutNanoseconds: UInt64 = 5_000_000_000
+) async {
+    var count = delegate.recordedCauses.count
+    var still: UInt64 = 0
+    var waited: UInt64 = 0
+    while still < quietNanoseconds, waited < timeoutNanoseconds {
+        try? await Task.sleep(nanoseconds: 10_000_000)
+        waited += 10_000_000
+        let now = delegate.recordedCauses.count
+        if now == count { still += 10_000_000 } else { count = now; still = 0 }
+    }
+}
+
 private final class TestPaginationDelegate: PaginationViewDelegate {
     let pageHeights: [CGFloat]
     let loadDelayNanoseconds: UInt64
     let locatorTargetOffset: CGFloat?
     let locatorFailuresBeforeSuccess: Int
+    /// Runs inside a page view's target resolve, with that page's index: what
+    /// a neighbour finishing its load during the resolve's await does.
+    var onTargetResolve: ((Int) -> Void)?
 
     init(
         pageHeights: [CGFloat],
@@ -546,12 +638,18 @@ private final class TestPaginationDelegate: PaginationViewDelegate {
     }
 
     func paginationView(_ paginationView: any PaginationContainerView, pageViewAtIndex index: Int) -> (UIView & PageView)? {
-        TestContinuousPageView(
+        let view = TestContinuousPageView(
             height: pageHeights[index],
             loadDelayNanoseconds: loadDelayNanoseconds,
             locatorTargetOffset: locatorTargetOffset,
             locatorFailuresBeforeSuccess: locatorFailuresBeforeSuccess
         )
+        view.onTargetResolve = { [weak self] in
+            guard let hook = self?.onTargetResolve else { return false }
+            hook(index)
+            return true
+        }
+        return view
     }
 
     /// aanel: what the container said about each notification. The unlabelled
@@ -590,6 +688,9 @@ private final class TestContinuousPageView: UIView, ContinuousPageView {
     let loadDelayNanoseconds: UInt64
     let locatorTargetOffset: CGFloat?
     var remainingLocatorFailures: Int
+    /// Returns whether a test hook ran, so that only a test with a hook pays
+    /// the wait below.
+    var onTargetResolve: (() -> Bool)?
 
     init(
         height: CGFloat,
@@ -636,6 +737,11 @@ private final class TestContinuousPageView: UIView, ContinuousPageView {
     // fixture were dead code and no test in the repo ever drove a page view's
     // target-offset path.
     func targetYOffset(for location: PageLocation, viewportHeight: CGFloat, nearY: CGFloat?) async -> CGFloat? {
+        if onTargetResolve?() == true {
+            // The container applies a height change on the next main-queue
+            // turn; a real resolve awaits JavaScript for longer than that.
+            try? await Task.sleep(nanoseconds: 20_000_000)
+        }
         switch location {
         case .start:
             return 0

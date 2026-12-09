@@ -316,8 +316,6 @@ final class ContinuousPaginationView: UIView, Loggable, PaginationContainerView 
         let animated = options.animated && !UIAccessibility.isReduceMotionEnabled
         aanelUserInterrupted = false
         for pass in 0 ..< 3 {
-            let baseOffset = yOffset(before: index)
-            let pageHeight = self.pageHeight(at: index)
             let nearY: CGFloat? = {
                 guard case .locator = location else { return nil }
                 let local = scrollView.contentOffset.y + scrollView.bounds.height * 0.45 - yOffset(before: index)
@@ -371,6 +369,13 @@ final class ContinuousPaginationView: UIView, Loggable, PaginationContainerView 
             }()
             let provisional = textAnchored && !fromAnchor
 
+            // aanel: the page's start and height are read AFTER the resolve's
+            // await. A page above that reports its real height during the
+            // await moves this page down, and updatePageHeight moves the
+            // surface with it; a start read before the await is short by that
+            // growth and lands the surface inside the page above.
+            let baseOffset = yOffset(before: index)
+            let pageHeight = self.pageHeight(at: index)
             let localOffset = resolved
                 ?? defaultTargetYOffset(for: location, pageHeight: pageHeight, viewportHeight: scrollView.bounds.height)
             guard localOffset.isFinite else {
