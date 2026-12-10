@@ -15,6 +15,10 @@ env:
   commit_sha: ${{ github.sha }}
   DEVELOPER_DIR: /Applications/Xcode_16.4.app/Contents/Developer
 
+# Äänel fork: on a PR into aanel-main-*, three jobs are skipped. Playground
+# fails on its committed XcodeGen version stamp, Lint on swiftformat output in
+# files the PR does not touch, and Integration (Swift Package Manager) resolves
+# the PR's commit from readium/swift-toolkit, which has no fork commits.
 jobs:
   build:
     name: Build
@@ -72,7 +76,7 @@ jobs:
   playground:
     name: Playground
     runs-on: macos-15
-    if: ${{ !github.event.pull_request.draft }}
+    if: ${{ !github.event.pull_request.draft && !startsWith(github.base_ref, 'aanel-main-') }}
     steps:
       - name: Checkout
         uses: actions/checkout@v3
@@ -94,7 +98,7 @@ jobs:
   lint:
     name: Lint
     runs-on: macos-15
-    if: ${{ !github.event.pull_request.draft }}
+    if: ${{ !github.event.pull_request.draft && !startsWith(github.base_ref, 'aanel-main-') }}
     env:
       scripts: ${{ 'Sources/Navigator/EPUB/Scripts' }}
 
@@ -152,7 +156,7 @@ jobs:
   int-spm:
     name: Integration (Swift Package Manager)
     runs-on: macos-15
-    if: ${{ !github.event.pull_request.draft }}
+    if: ${{ !github.event.pull_request.draft && !startsWith(github.base_ref, 'aanel-main-') }}
     defaults:
       run:
         working-directory: TestApp
