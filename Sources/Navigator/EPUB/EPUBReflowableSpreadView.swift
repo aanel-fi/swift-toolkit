@@ -20,7 +20,7 @@ final class EPUBReflowableSpreadView: EPUBSpreadView {
     private var documentHeightTask: Task<Void, Never>?
 
     private static let reflowableScript = loadScript(named: "readium-reflowable")
-    private static let continuousScript = """
+    static let continuousScript = """
     (function () {
       if (window.readiumContinuous) {
         return;
@@ -476,15 +476,48 @@ final class EPUBReflowableSpreadView: EPUBSpreadView {
         return rootElement;
       }
 
-      function contentHeight() {
-        var root = document.scrollingElement || document.documentElement || document.body;
-        return Math.max(
-          root ? root.scrollHeight : 0,
-          root ? root.offsetHeight : 0,
-          document.documentElement ? document.documentElement.scrollHeight : 0,
-          document.documentElement ? document.documentElement.offsetHeight : 0,
-          document.body ? document.body.scrollHeight : 0,
-          document.body ? document.body.offsetHeight : 0
+      // aanel: the height of the content, measured as the root element's own
+      // box. The web view is sized to this value, so a measure bounded below by
+      // the viewport (`scrollHeight` of the root) can only grow: a smaller font
+      // would leave the frame at its old height with blank space under the
+      // text. The root's box does not reach past floats or the last block's
+      // bottom margin, so a clearing table box is added after the body: a
+      // table never lets a margin collapse through it.
+      //
+      // `vh` in this web view is the measure itself, so ReadiumCSS's media cap
+      // (`--RS__maxMediaHeight: 95vh`) is restated in pixels of the scroll
+      // viewport the reader sees; otherwise an image would grow or shrink with
+      // every measure.
+      var contentStyleId = "readium-continuous-content";
+
+      function updateContentStyle(viewportHeight) {
+        var style = document.getElementById(contentStyleId);
+        if (!style) {
+          style = document.createElement("style");
+          style.id = contentStyleId;
+          (document.head || document.documentElement).appendChild(style);
+        }
+        var css =
+          ':root::after { content: "" !important; display: table !important; clear: both !important; }';
+        if (viewportHeight > 0) {
+          css += " :root { --RS__maxMediaHeight: " + Math.floor(viewportHeight * 0.95) + "px !important; }";
+        }
+        if (style.textContent !== css) {
+          style.textContent = css;
+        }
+      }
+
+      function contentHeight(viewportHeight) {
+        var root = document.documentElement;
+        if (!root || !document.body) {
+          return 0;
+        }
+        updateContentStyle(viewportHeight || 0);
+        var rootStyle = window.getComputedStyle(root);
+        return Math.ceil(
+          root.getBoundingClientRect().bottom +
+            window.scrollY +
+            (parseFloat(rootStyle.marginBottom) || 0)
         );
       }
 
@@ -1133,6 +1166,24 @@ final class EPUBReflowableSpreadView: EPUBSpreadView {
         goToContinuations.removeAll()
     }
 
+    /// aanel: the height a continuous spread's document is given for a
+    /// measured content height: never less than the scroll viewport. Content
+    /// sized in `vh` (ReadiumCSS caps media at `95vh`) follows the web view's
+    /// own height, which is the measure; without a floor a chapter made mostly
+    /// of such content would shrink by its share at every measure.
+    static func aanelContinuousDocumentHeight(measured: CGFloat, viewportHeight: CGFloat) -> CGFloat {
+        max(measured, viewportHeight, 1)
+    }
+
+    /// The height of the scroll view a continuous spread sits in, less the
+    /// spread's own insets; 0 before the spread is placed in one.
+    private var continuousViewportHeight: CGFloat {
+        guard let viewport = superview as? UIScrollView else {
+            return 0
+        }
+        return max(viewport.bounds.height - aanelContinuousInsets.top - aanelContinuousInsets.bottom, 0)
+    }
+
     private var estimatedDocumentHeight: CGFloat {
         max(bounds.height - contentInsets.top - contentInsets.bottom, 1)
     }
@@ -1412,7 +1463,8 @@ final class EPUBReflowableSpreadView: EPUBSpreadView {
             return
         }
 
-        let result = await evaluateScript("readiumContinuous.contentHeight();")
+        let viewportHeight = continuousViewportHeight
+        let result = await evaluateScript("readiumContinuous.contentHeight(\(Int(viewportHeight)));")
         guard
             case let .success(value) = result,
             let number = value as? NSNumber
@@ -1420,7 +1472,10 @@ final class EPUBReflowableSpreadView: EPUBSpreadView {
             return
         }
 
-        let height = max(CGFloat(truncating: number), 1)
+        let height = Self.aanelContinuousDocumentHeight(
+            measured: CGFloat(truncating: number),
+            viewportHeight: viewportHeight
+        )
         guard abs((measuredDocumentHeight ?? 0) - height) > 0.5 else {
             return
         }
