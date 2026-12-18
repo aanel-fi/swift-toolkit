@@ -20,7 +20,7 @@ final class EPUBReflowableSpreadView: EPUBSpreadView {
     private var documentHeightTask: Task<Void, Never>?
 
     private static let reflowableScript = loadScript(named: "readium-reflowable")
-    private static let continuousScript = """
+    static let continuousScript = """
     (function () {
       if (window.readiumContinuous) {
         return;
@@ -476,15 +476,25 @@ final class EPUBReflowableSpreadView: EPUBSpreadView {
         return rootElement;
       }
 
+      // aanel: the height of the content, measured from where the body ends.
+      // The web view is sized to this value, so a measure bounded below by the
+      // viewport (`scrollHeight`, `offsetHeight` of the root) can only grow: a
+      // smaller font would leave the frame at its old height with blank space
+      // under the text.
       function contentHeight() {
-        var root = document.scrollingElement || document.documentElement || document.body;
-        return Math.max(
-          root ? root.scrollHeight : 0,
-          root ? root.offsetHeight : 0,
-          document.documentElement ? document.documentElement.scrollHeight : 0,
-          document.documentElement ? document.documentElement.offsetHeight : 0,
-          document.body ? document.body.scrollHeight : 0,
-          document.body ? document.body.offsetHeight : 0
+        var body = document.body;
+        var root = document.documentElement;
+        if (!body || !root) {
+          return 0;
+        }
+        var bodyStyle = window.getComputedStyle(body);
+        var rootStyle = window.getComputedStyle(root);
+        return Math.ceil(
+          body.getBoundingClientRect().bottom +
+            window.scrollY +
+            (parseFloat(bodyStyle.marginBottom) || 0) +
+            (parseFloat(rootStyle.paddingBottom) || 0) +
+            (parseFloat(rootStyle.borderBottomWidth) || 0)
         );
       }
 
