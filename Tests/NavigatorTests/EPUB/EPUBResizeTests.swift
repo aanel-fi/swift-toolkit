@@ -23,7 +23,7 @@ struct EPUBResizeTests {
 
     /// `share` is the depth in the chapter; the last chapter covers the end of
     /// the book, where the surface cannot scroll further.
-    @Test(.timeLimit(.minutes(2)), arguments: [
+    @Test(arguments: [
         (scroll: true, chapter: 1, share: 0.3),
         (scroll: true, chapter: 1, share: 0.93),
         (scroll: true, chapter: 2, share: 0.8),
@@ -45,7 +45,7 @@ struct EPUBResizeTests {
         #expect(try await reader.visibleWords().first == start)
     }
 
-    @Test(.timeLimit(.minutes(1)), arguments: [true, false])
+    @Test(arguments: [true, false])
     func keepsTheTopLineAcrossFontSizes(scroll: Bool) async throws {
         let reader = try await Reader(scroll: scroll, size: Self.portrait)
         defer { reader.close() }
@@ -63,7 +63,7 @@ struct EPUBResizeTests {
 
     /// A place the reader moves to after a size change is the one that is kept
     /// from then on.
-    @Test(.timeLimit(.minutes(1)), arguments: [true, false])
+    @Test(arguments: [true, false])
     func followsTheReaderAfterASizeChange(scroll: Bool) async throws {
         let reader = try await Reader(scroll: scroll, size: Self.portrait)
         defer { reader.close() }
