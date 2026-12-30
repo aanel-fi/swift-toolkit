@@ -508,6 +508,14 @@ class EPUBSpreadView: UIView, Loggable, ContinuousPageView {
         nil
     }
 
+    var aanelTopLineY: CGFloat? {
+        nil
+    }
+
+    func aanelCaptureTopLine(from top: CGFloat, to bottom: CGFloat, completion: @escaping (CGFloat?) -> Void) {
+        completion(nil)
+    }
+
     // aanel: true when the LAST targetYOffset result came from resolving the
     // locator's text anchor in the document; false when it fell back to the
     // coarse progression estimate (e.g. the anchor is not resolvable yet on

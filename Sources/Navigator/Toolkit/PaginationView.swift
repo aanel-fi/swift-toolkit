@@ -44,11 +44,29 @@ protocol ContinuousPageView: PageView {
     /// Returns the vertical offset to the given internal location when the
     /// page is embedded in a continuous vertical scroll container.
     func targetYOffset(for location: PageLocation, viewportHeight: CGFloat, nearY: CGFloat?) async -> CGFloat?
+
+    /// aanel: the vertical offset, in the page, of the line last captured with
+    /// `aanelCaptureTopLine`, as of the page's last measure.
+    var aanelTopLineY: CGFloat? { get }
+
+    /// aanel: looks up the first line between two vertical offsets in the page
+    /// and follows it from then on. Reports its offset, or nil when there is no
+    /// line or the page has a newer layout than its last measure; the line
+    /// followed before then stays.
+    func aanelCaptureTopLine(from top: CGFloat, to bottom: CGFloat, completion: @escaping (CGFloat?) -> Void)
 }
 
 extension ContinuousPageView {
     func targetYOffset(for location: PageLocation, viewportHeight: CGFloat, nearY: CGFloat?) async -> CGFloat? {
         nil
+    }
+
+    var aanelTopLineY: CGFloat? {
+        nil
+    }
+
+    func aanelCaptureTopLine(from top: CGFloat, to bottom: CGFloat, completion: @escaping (CGFloat?) -> Void) {
+        completion(nil)
     }
 }
 

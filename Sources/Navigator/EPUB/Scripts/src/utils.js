@@ -25,18 +25,20 @@ window.addEventListener(
 window.addEventListener(
   "load",
   function () {
-    var pendingResize;
+    // aanel: not deferred to an animation frame. The observer runs before the
+    // new layout is painted, so the page is put back before it is seen and
+    // before a scroll event can report another one.
     const observer = new ResizeObserver(() => {
-      if (pendingResize) {
-        window.cancelAnimationFrame(pendingResize);
-      }
-
-      pendingResize = window.requestAnimationFrame(function () {
-        onViewportWidthChanged();
-        onScroll();
-      });
+      onViewportWidthChanged();
+      onScroll();
     });
     observer.observe(document.body);
+    // aanel: in a resized web view the text is laid out for the new width before
+    // `innerWidth` has it, so the page is snapped again when it does.
+    window.addEventListener("resize", () => {
+      onViewportWidthChanged();
+      onScroll();
+    });
   },
   false
 );
@@ -44,7 +46,101 @@ window.addEventListener(
 function onViewportWidthChanged() {
   viewportWidth = window.innerWidth;
   appendVirtualColumnIfNeeded();
-  snapCurrentPosition();
+  if (!restorePageStart()) {
+    snapCurrentPosition();
+  }
+}
+
+// aanel: the first character of the page the reader turned to, as a DOM range.
+// A new window or font size moves the text to other columns, so the page's pixel
+// offset then shows other text. Kept through any number of size changes and
+// replaced when the reader moves, so the size changes do not add up to a drift.
+// `scrollX` is where the page was last put, and `layout` the layout it was in.
+var pageStart = null;
+
+function layoutKey() {
+  return [
+    window.innerWidth,
+    window.innerHeight,
+    document.scrollingElement.scrollWidth,
+  ].join("x");
+}
+
+function capturePageStart() {
+  if (
+    readium.isFixedLayout ||
+    isScrollModeEnabled() ||
+    isVerticalWritingMode()
+  ) {
+    pageStart = null;
+    return;
+  }
+  const scrollX = window.scrollX;
+  if (pageStart) {
+    // WebKit moves the offset by itself when the text gets shorter, and
+    // reports that scroll before the new layout is observed. That is not the
+    // reader turning the page.
+    if (pageStart.layout !== layoutKey()) {
+      return;
+    }
+    if (Math.abs(pageStart.scrollX - scrollX) < 1) {
+      return;
+    }
+  }
+  // In the middle of a page turn.
+  const pageOffset = Math.abs(scrollX) % window.innerWidth;
+  if (pageOffset > 1 && pageOffset < window.innerWidth - 1) {
+    return;
+  }
+  const range = firstRangeOnPage();
+  pageStart = range ? { range, scrollX, layout: layoutKey() } : null;
+}
+
+function restorePageStart() {
+  if (
+    !pageStart ||
+    !pageStart.range.startContainer.isConnected ||
+    isScrollModeEnabled()
+  ) {
+    return false;
+  }
+  const rect = pageStart.range.getClientRects()[0];
+  if (!rect) {
+    return false;
+  }
+  scrollToRect(rect, false);
+  pageStart.scrollX = window.scrollX;
+  pageStart.layout = layoutKey();
+  return true;
+}
+
+function firstRangeOnPage() {
+  const x = isRTL() ? window.innerWidth - 1 : 1;
+  for (let y = 1; y < window.innerHeight; y += 8) {
+    const caret = document.caretRangeFromPoint(x, y);
+    const node = caret?.startContainer;
+    if (!node) {
+      continue;
+    }
+    const range = document.createRange();
+    if (node.nodeType === Node.TEXT_NODE) {
+      const index = node.data.slice(caret.startOffset).search(/\S/);
+      if (index < 0) {
+        continue;
+      }
+      range.setStart(node, caret.startOffset + index);
+      range.setEnd(node, caret.startOffset + index + 1);
+    } else if (node.childNodes[caret.startOffset]) {
+      range.selectNode(node.childNodes[caret.startOffset]);
+    } else {
+      continue;
+    }
+    const rect = range.getClientRects()[0];
+    if (rect && rect.left >= -1 && rect.left < window.innerWidth) {
+      return range;
+    }
+  }
+  return null;
 }
 
 /**
@@ -84,6 +180,7 @@ var viewportWidth = 0;
  * Expects an object {first, last}
  */
 function notifyProgressions(progressions) {
+  capturePageStart();
   webkit.messageHandlers.progressionChanged.postMessage(progressions);
 }
 

@@ -60,7 +60,8 @@ jobs:
           for suite in EPUBContinuousCentringTests \
                        EPUBContinuousContentHeightTests \
                        EPUBContinuousFallbackTargetTests \
-                       EPUBReadAlongRestoreTargetTests; do
+                       EPUBReadAlongRestoreTargetTests \
+                       EPUBResizeTests; do
             if ! xcrun xcresulttool get test-results tests \
                  --path TestResults.xcresult --format json \
                  | grep -q "$suite"; then

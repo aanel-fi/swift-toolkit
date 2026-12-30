@@ -297,7 +297,11 @@ enum EPUBScriptScope {
             spreadEnabled = isLandscape
         }
 
-        if oldEnabled != spreadEnabled {
+        // aanel: two resources share a spread only in a fixed-layout publication.
+        // In any other a reload rebuilds the same spreads, and restores the
+        // reader's place from a progression, which names another line in the new
+        // layout.
+        if oldEnabled != spreadEnabled, publication.metadata.epubLayout == .fixed {
             setNeedsInvalidatePagination()
         }
     }
