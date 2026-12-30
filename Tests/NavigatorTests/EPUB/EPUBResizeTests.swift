@@ -63,20 +63,43 @@ struct EPUBResizeTests {
         #expect(try await reader.visibleWords().first == start)
     }
 
-    /// A jump that lands before the page has seen its new layout is the reader's
-    /// move, and is not undone when it does.
-    @Test func keepsAJumpMadeDuringARewrap() async throws {
+    /// A move made while the page has not seen its new layout yet, or that is
+    /// still animated when the new layout comes, is not undone by it.
+    @Test(arguments: [
+        "setFontSize(); readium.scrollToId('w1900', false);",
+        "readium.scrollToId('w1900', true); setTimeout(setFontSize, 60);",
+        "setFontSize(); readium.scrollToId('w1900', true);",
+    ])
+    func keepsAJumpMadeDuringARewrap(script: String) async throws {
         let reader = try await Reader(scroll: false, size: Self.portrait)
         defer { reader.close() }
         try await reader.move(chapter: 1, share: 0.2)
 
-        _ = await reader.navigator.evaluateJavaScript("""
-        readium.setCSSProperties({ "--USER__fontSize": "150%" });
-        readium.scrollToId("w1900", false);
-        """)
+        await reader.runDuringRewrap(script)
         try await reader.settle()
 
         #expect(try await reader.visibleWords().contains("1:1900"))
+    }
+
+    /// As above for a page turn: the reader is on the page after the one that
+    /// holds the old page's first word in the new layout.
+    @Test(arguments: [
+        "setFontSize(); readium.turnPage(window.innerWidth, false);",
+        "readium.turnPage(window.innerWidth, true); setTimeout(setFontSize, 60);",
+        "setFontSize(); readium.turnPage(window.innerWidth, true);",
+    ])
+    func keepsAPageTurnMadeDuringARewrap(script: String) async throws {
+        let reader = try await Reader(scroll: false, size: Self.portrait)
+        defer { reader.close() }
+        try await reader.move(chapter: 1, share: 0.6)
+        let number = { (word: String) in Int(word.split(separator: ":")[1]) ?? 0 }
+        let before = try await number(#require(reader.visibleWords().first))
+
+        await reader.runDuringRewrap(script)
+        try await reader.settle()
+
+        let after = try await number(#require(reader.visibleWords().first))
+        #expect(after > before)
     }
 
     /// A place the reader moves to after a size change is the one that is kept
@@ -160,6 +183,16 @@ private final class Reader {
 
     func setFontSize(_ fontSize: Double) {
         navigator.submitPreferences(.init(fontSize: fontSize, scroll: scroll))
+    }
+
+    /// Runs a script in the current page; its `setFontSize()` re-wraps the text.
+    func runDuringRewrap(_ script: String) async {
+        _ = await navigator.evaluateJavaScript("""
+        (function () {
+          function setFontSize() { readium.setCSSProperties({ "--USER__fontSize": "150%" }); }
+          \(script)
+        })();
+        """)
     }
 
     /// Moves to `share` of a chapter: Sivut by a jump, Rulla by moving the

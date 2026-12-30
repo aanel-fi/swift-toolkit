@@ -585,7 +585,7 @@ final class EPUBReflowableSpreadView: EPUBSpreadView {
           if (rect && rect.top >= top - 1 && rect.top < bottom) {
             return range;
           }
-          if (rect && rect.bottom > y) {
+          if (rect && rect.top < bottom && rect.bottom > y) {
             crossing = crossing || range;
             y = rect.bottom + 1;
           } else {
@@ -1193,8 +1193,7 @@ final class EPUBReflowableSpreadView: EPUBSpreadView {
         // `contentOffset.x` is always non-negative. A relative displacement
         // (`offsetX`) is coordinate-system agnostic and works for both LTR and
         // RTL.
-        let behavior = options.animated ? "smooth" : "instant"
-        await evaluateScript("window.scrollBy({ left: \(offsetX), behavior: '\(behavior)' }); readium.recapturePageStart();")
+        await evaluateScript("readium.turnPage(\(offsetX), \(options.animated));")
 
         if options.animated {
             // Waits for the scroll animation to finish.
@@ -1572,7 +1571,6 @@ final class EPUBReflowableSpreadView: EPUBSpreadView {
         }
 
         aanelLayout = layout
-        let oldTopLine = aanelDocumentTopLine
         aanelDocumentTopLine = (measure["topLine"] as? NSNumber).map { CGFloat(truncating: $0) }
 
         let height = Self.aanelContinuousDocumentHeight(
@@ -1580,10 +1578,9 @@ final class EPUBReflowableSpreadView: EPUBSpreadView {
             viewportHeight: viewportHeight
         )
         guard abs((measuredDocumentHeight ?? 0) - height) > 0.5 else {
-            // aanel: text can re-wrap without changing the chapter's height.
-            if aanelDocumentTopLine != oldTopLine {
-                onPreferredHeightChange?()
-            }
+            // aanel: the text can re-wrap without a new height, and a line may
+            // be waiting for this measure to be captured.
+            onPreferredHeightChange?()
             return
         }
 

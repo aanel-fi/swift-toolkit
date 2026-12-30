@@ -666,6 +666,7 @@ final class ContinuousPaginationView: UIView, Loggable, PaginationContainerView 
         }()
 
         guard newTopLineY != nil || abs(newHeight - oldHeight) > 0.5 else {
+            aanelCaptureTopLineIfNeeded()
             return
         }
 
@@ -955,7 +956,8 @@ final class ContinuousPaginationView: UIView, Loggable, PaginationContainerView 
         isAdjustingContentOffset = true
         animator.stopAnimation(true)
         isAdjustingContentOffset = wasAdjustingContentOffset
-        // The glide moved the model offset, and the held line, to its target.
+        // The line was captured or tracked for the glide's target.
+        aanelTopLineIsStale = true
         aanelTrackTopLine()
     }
 

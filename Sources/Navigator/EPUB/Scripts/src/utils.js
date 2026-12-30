@@ -46,7 +46,12 @@ window.addEventListener(
 function onViewportWidthChanged() {
   viewportWidth = window.innerWidth;
   appendVirtualColumnIfNeeded();
-  if (!restorePageStart()) {
+  const move = currentMove();
+  if (move) {
+    move.repeat();
+    // A resized window reports its layout more than once.
+    pendingMove = move;
+  } else if (!restorePageStart()) {
     snapCurrentPosition();
     recapturePageStart();
   }
@@ -93,16 +98,60 @@ function capturePageStart() {
   if (pageOffset > 1 && pageOffset < window.innerWidth - 1) {
     return;
   }
+  pendingMove = null;
   const range = firstRangeOnPage();
   pageStart = range ? { range, scrollX, layout: layoutKey() } : null;
 }
 
-// Takes the page on the screen as the reader's place, whatever the layout was
-// when the last one was taken. For a move that is known to be the reader's, as
-// opposed to a scroll event, which can also come from a new layout.
-export function recapturePageStart() {
+function recapturePageStart() {
   pageStart = null;
   capturePageStart();
+}
+
+// An animated move of the reader's that has not landed. The page on the screen
+// is then not the reader's place, so a new layout makes the move again, at
+// once, instead of putting that page back.
+var pendingMove = null;
+
+function currentMove() {
+  // Longer than WebKit's scroll animation, whose end is not reported.
+  if (pendingMove && performance.now() - pendingMove.startedAt > 1000) {
+    pendingMove = null;
+  }
+  return pendingMove;
+}
+
+// `repeat` makes the same move without animation.
+function didMove(animated, repeat) {
+  if (animated && repeat) {
+    pendingMove = { repeat, startedAt: performance.now() };
+  } else {
+    pendingMove = null;
+    recapturePageStart();
+  }
+}
+
+// Scrolls by one page, `offset` being its signed width.
+export function turnPage(offset, animated) {
+  const previous = currentMove();
+  // The turn is from the reader's page, which a layout not yet observed may
+  // have moved to another offset.
+  if (!previous && pageStart && pageStart.layout !== layoutKey()) {
+    restorePageStart();
+  }
+  const from = pageStart;
+  window.scrollBy({ left: offset, behavior: animated ? "smooth" : "instant" });
+  didMove(animated, () => {
+    if (previous) {
+      previous.repeat();
+    } else {
+      pageStart = from;
+      restorePageStart();
+    }
+    document.scrollingElement.scrollLeft +=
+      Math.sign(offset) * window.innerWidth;
+    recapturePageStart();
+  });
 }
 
 function restorePageStart() {
@@ -117,14 +166,18 @@ function restorePageStart() {
   if (!rect) {
     return false;
   }
-  // Rounded down also for right-to-left text, whose offsets are negative: page n
-  // spans from -n * width to -(n - 1) * width.
-  const pageWidth = window.innerWidth;
-  document.scrollingElement.scrollLeft =
-    Math.floor((rect.left + window.scrollX) / pageWidth) * pageWidth;
+  document.scrollingElement.scrollLeft = pageOffsetOfRect(rect);
   pageStart.scrollX = window.scrollX;
   pageStart.layout = layoutKey();
   return true;
+}
+
+// The offset of the page a rect starts on. Rounded down also for right-to-left
+// text, whose offsets are negative: page n spans from -n * width to
+// -(n - 1) * width. A glyph can start a fraction of a pixel before its page.
+function pageOffsetOfRect(rect) {
+  const pageWidth = window.innerWidth;
+  return Math.floor((rect.left + window.scrollX + 1) / pageWidth) * pageWidth;
 }
 
 function firstRangeOnPage() {
@@ -300,7 +353,9 @@ export function scrollToId(id, animated) {
     return false;
   }
 
-  scrollToRect(element.getBoundingClientRect(), animated);
+  scrollToRect(element.getBoundingClientRect(), animated, () =>
+    scrollToId(id, false)
+  );
   return true;
 }
 
@@ -325,7 +380,11 @@ export function scrollToPosition(position, dir, animated) {
     var documentWidth = document.scrollingElement.scrollWidth;
     var factor = dir == "rtl" ? -1 : 1;
     let offset = documentWidth * position * factor;
-    scrollTo({ left: snapOffset(offset), animated });
+    scrollTo({
+      left: snapOffset(offset),
+      animated,
+      repeat: () => scrollToPosition(position, dir, false),
+    });
   }
 }
 
@@ -342,14 +401,16 @@ export function scrollToLocator(locator, animated) {
 }
 
 function scrollToRange(range, animated) {
-  return scrollToRect(range.getBoundingClientRect(), animated);
+  return scrollToRect(range.getBoundingClientRect(), animated, () =>
+    scrollToRange(range, false)
+  );
 }
 
-function scrollToRect(rect, animated) {
+function scrollToRect(rect, animated, repeat) {
   if (isScrollModeEnabled()) {
     scrollTo({ top: rect.top + window.scrollY, animated });
   } else {
-    scrollTo({ left: snapOffset(rect.left + window.scrollX), animated });
+    scrollTo({ left: pageOffsetOfRect(rect), animated, repeat });
   }
 
   return true;
@@ -394,13 +455,13 @@ function scrollToOffset(offset, animated) {
 }
 
 // Scrolls to the given position.
-function scrollTo({ left, top, animated } = {}) {
+function scrollTo({ left, top, animated, repeat } = {}) {
   document.scrollingElement.scrollTo({
     left,
     top,
     behavior: animated ? "smooth" : "instant",
   });
-  recapturePageStart();
+  didMove(animated, repeat);
 }
 
 // Snap the offset to the screen width (page width).
