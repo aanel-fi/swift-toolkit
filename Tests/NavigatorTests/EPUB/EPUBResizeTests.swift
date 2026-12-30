@@ -214,11 +214,12 @@ private final class Reader {
         try await settle()
     }
 
-    /// Waits until the words on screen have stayed the same for half a second.
+    /// Waits until the words on screen have stayed the same for 0.8 seconds. The
+    /// limit is long because the first web view of a run can start slowly on CI.
     func settle() async throws {
         var previous: [String] = []
         var stable = 0
-        for _ in 0 ..< 150 {
+        for _ in 0 ..< 600 {
             try await Task.sleep(nanoseconds: 100_000_000)
             let current = try await visibleWords()
             stable = (!current.isEmpty && current == previous) ? stable + 1 : 0
