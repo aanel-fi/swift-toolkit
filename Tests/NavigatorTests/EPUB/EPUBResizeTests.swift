@@ -24,14 +24,16 @@ struct EPUBResizeTests {
     /// `share` is the depth in the chapter; the last chapter covers the end of
     /// the book, where the surface cannot scroll further.
     @Test(arguments: [
-        (scroll: true, chapter: 1, share: 0.3),
-        (scroll: true, chapter: 1, share: 0.93),
-        (scroll: true, chapter: 2, share: 0.8),
-        (scroll: false, chapter: 1, share: 0.6),
-        (scroll: false, chapter: 1, share: 0.95),
+        (scroll: true, rtl: false, chapter: 1, share: 0.3),
+        (scroll: true, rtl: false, chapter: 1, share: 0.93),
+        (scroll: true, rtl: false, chapter: 2, share: 0.8),
+        (scroll: true, rtl: true, chapter: 1, share: 0.6),
+        (scroll: false, rtl: false, chapter: 1, share: 0.6),
+        (scroll: false, rtl: false, chapter: 1, share: 0.95),
+        (scroll: false, rtl: true, chapter: 1, share: 0.6),
     ])
-    func keepsTheTopLineAcrossWindowSizes(scroll: Bool, chapter: Int, share: Double) async throws {
-        let reader = try await Reader(scroll: scroll, size: Self.portrait)
+    func keepsTheTopLineAcrossWindowSizes(scroll: Bool, rtl: Bool, chapter: Int, share: Double) async throws {
+        let reader = try await Reader(scroll: scroll, rtl: rtl, size: Self.portrait)
         defer { reader.close() }
         try await reader.move(chapter: chapter, share: share)
         let start = try #require(try await reader.visibleWords().first)
@@ -59,6 +61,22 @@ struct EPUBResizeTests {
             #expect(words.contains(start), "\(start) at \(fontSize), on screen \(words.first ?? "-")...\(words.last ?? "-")")
         }
         #expect(try await reader.visibleWords().first == start)
+    }
+
+    /// A jump that lands before the page has seen its new layout is the reader's
+    /// move, and is not undone when it does.
+    @Test func keepsAJumpMadeDuringARewrap() async throws {
+        let reader = try await Reader(scroll: false, size: Self.portrait)
+        defer { reader.close() }
+        try await reader.move(chapter: 1, share: 0.2)
+
+        _ = await reader.navigator.evaluateJavaScript("""
+        readium.setCSSProperties({ "--USER__fontSize": "150%" });
+        readium.scrollToId("w1900", false);
+        """)
+        try await reader.settle()
+
+        #expect(try await reader.visibleWords().contains("1:1900"))
     }
 
     /// A place the reader moves to after a size change is the one that is kept
@@ -91,10 +109,10 @@ private final class Reader {
     let window: UIWindow
     private let scroll: Bool
 
-    init(scroll: Bool, size: CGSize) async throws {
+    /// Opens a book of three chapters. In each, short lines come first and long
+    /// paragraphs after them, so a width change does not lengthen it evenly.
+    init(scroll: Bool, rtl: Bool = false, size: CGSize) async throws {
         self.scroll = scroll
-        /// Short lines come first and long paragraphs after them, so a width
-        /// change does not lengthen the chapter evenly.
         func chapter(_ index: Int) -> String {
             var word = 0
             func words(_ count: Int) -> String {
@@ -105,12 +123,12 @@ private final class Reader {
             }
             let short = (0 ..< 60).map { _ in "<p>\(words(2))</p>" }.joined()
             let long = (0 ..< 20).map { _ in "<p>\(words(100))</p>" }.joined()
-            return "<html xmlns=\"http://www.w3.org/1999/xhtml\"><head><title>\(index)</title></head><body>\(short)\(long)</body></html>"
+            return "<html xmlns=\"http://www.w3.org/1999/xhtml\"\(rtl ? " dir=\"rtl\" lang=\"ar\"" : "")><head><title>\(index)</title></head><body>\(short)\(long)</body></html>"
         }
         let hrefs = (0 ..< 3).map { AnyURL(string: "chapter\($0).xhtml")! }
         let publication = Publication(
             manifest: Manifest(
-                metadata: Metadata(title: "Resize"),
+                metadata: Metadata(title: "Resize", languages: [rtl ? "ar" : "fi"], readingProgression: rtl ? .rtl : .ltr),
                 readingOrder: hrefs.map { Link(href: $0.string, mediaType: .xhtml) }
             ),
             container: CompositeContainer(hrefs.enumerated().map { index, href in

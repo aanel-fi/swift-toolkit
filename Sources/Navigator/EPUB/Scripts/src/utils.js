@@ -48,6 +48,7 @@ function onViewportWidthChanged() {
   appendVirtualColumnIfNeeded();
   if (!restorePageStart()) {
     snapCurrentPosition();
+    recapturePageStart();
   }
 }
 
@@ -96,6 +97,14 @@ function capturePageStart() {
   pageStart = range ? { range, scrollX, layout: layoutKey() } : null;
 }
 
+// Takes the page on the screen as the reader's place, whatever the layout was
+// when the last one was taken. For a move that is known to be the reader's, as
+// opposed to a scroll event, which can also come from a new layout.
+export function recapturePageStart() {
+  pageStart = null;
+  capturePageStart();
+}
+
 function restorePageStart() {
   if (
     !pageStart ||
@@ -108,7 +117,11 @@ function restorePageStart() {
   if (!rect) {
     return false;
   }
-  scrollToRect(rect, false);
+  // Rounded down also for right-to-left text, whose offsets are negative: page n
+  // spans from -n * width to -(n - 1) * width.
+  const pageWidth = window.innerWidth;
+  document.scrollingElement.scrollLeft =
+    Math.floor((rect.left + window.scrollX) / pageWidth) * pageWidth;
   pageStart.scrollX = window.scrollX;
   pageStart.layout = layoutKey();
   return true;
@@ -370,6 +383,7 @@ function scrollTo({ left, top, animated } = {}) {
     top,
     behavior: animated ? "smooth" : "instant",
   });
+  recapturePageStart();
 }
 
 // Snap the offset to the screen width (page width).

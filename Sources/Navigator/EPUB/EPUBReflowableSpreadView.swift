@@ -611,7 +611,7 @@ final class EPUBReflowableSpreadView: EPUBSpreadView {
           if (line) {
             topLine = line;
           }
-          return topOf(line);
+          return { topLine: topOf(line) };
         },
         locatorRect: function (locator) {
           var rect = rectFromLocator(locator);
@@ -1187,7 +1187,7 @@ final class EPUBReflowableSpreadView: EPUBSpreadView {
         // (`offsetX`) is coordinate-system agnostic and works for both LTR and
         // RTL.
         let behavior = options.animated ? "smooth" : "instant"
-        await evaluateScript("window.scrollBy({ left: \(offsetX), behavior: '\(behavior)' });")
+        await evaluateScript("window.scrollBy({ left: \(offsetX), behavior: '\(behavior)' }); readium.recapturePageStart();")
 
         if options.animated {
             // Waits for the scroll animation to finish.
@@ -1594,22 +1594,26 @@ final class EPUBReflowableSpreadView: EPUBSpreadView {
         aanelDocumentTopLine.map { $0 + aanelContinuousInsets.top }
     }
 
-    override func aanelCaptureTopLine(from top: CGFloat, to bottom: CGFloat, completion: @escaping (CGFloat?) -> Void) {
+    override func aanelCaptureTopLine(from top: CGFloat, to bottom: CGFloat, completion: @escaping (AanelTopLineCapture) -> Void) {
         guard isContinuousScrolling, isSpreadLoaded else {
-            completion(nil)
+            completion(.refused)
             return
         }
         let inset = aanelContinuousInsets.top
         // `evaluateJavaScript` rather than `evaluateScript`: the caller must
         // store the line in the same turn as this view does, before a newer
         // measure can arrive.
-        webView.evaluateJavaScript("readiumContinuous.captureTopLine(\(aanelLayout), \(max(top - inset, 0)), \(bottom - inset));") { [weak self] value, _ in
-            guard let self, let line = value as? NSNumber else {
-                completion(nil)
+        webView.evaluateJavaScript("readiumContinuous.captureTopLine(\(aanelLayout), \(max(top - inset, 0)), \(bottom - inset));") { [weak self] value, error in
+            guard let self, error == nil, let capture = value as? [String: Any] else {
+                completion(.refused)
+                return
+            }
+            guard let line = capture["topLine"] as? NSNumber else {
+                completion(.noLine)
                 return
             }
             aanelDocumentTopLine = CGFloat(truncating: line)
-            completion(aanelTopLineY)
+            completion(.line(y: aanelTopLineY ?? 0))
         }
     }
 

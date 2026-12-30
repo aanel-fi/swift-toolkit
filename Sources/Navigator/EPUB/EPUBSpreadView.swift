@@ -512,8 +512,8 @@ class EPUBSpreadView: UIView, Loggable, ContinuousPageView {
         nil
     }
 
-    func aanelCaptureTopLine(from top: CGFloat, to bottom: CGFloat, completion: @escaping (CGFloat?) -> Void) {
-        completion(nil)
+    func aanelCaptureTopLine(from top: CGFloat, to bottom: CGFloat, completion: @escaping (AanelTopLineCapture) -> Void) {
+        completion(.refused)
     }
 
     // aanel: true when the LAST targetYOffset result came from resolving the
