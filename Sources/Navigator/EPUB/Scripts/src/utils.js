@@ -130,26 +130,43 @@ function restorePageStart() {
 function firstRangeOnPage() {
   const x = isRTL() ? window.innerWidth - 1 : 1;
   for (let y = 1; y < window.innerHeight; y += 8) {
-    const caret = document.caretRangeFromPoint(x, y);
-    const node = caret?.startContainer;
-    if (!node) {
-      continue;
-    }
-    const range = document.createRange();
-    if (node.nodeType === Node.TEXT_NODE) {
-      const index = node.data.slice(caret.startOffset).search(/\S/);
-      if (index < 0) {
-        continue;
-      }
-      range.setStart(node, caret.startOffset + index);
-      range.setEnd(node, caret.startOffset + index + 1);
-    } else if (node.childNodes[caret.startOffset]) {
-      range.selectNode(node.childNodes[caret.startOffset]);
-    } else {
-      continue;
-    }
-    const rect = range.getClientRects()[0];
+    const range = rangeAtCaret(document.caretRangeFromPoint(x, y));
+    const rect = range?.getClientRects()[0];
     if (rect && rect.left >= -1 && rect.left < window.innerWidth) {
+      return range;
+    }
+  }
+  return null;
+}
+
+// The first rendered character, or the element such as an image, at or after a
+// caret position.
+function rangeAtCaret(caret) {
+  if (!caret) {
+    return null;
+  }
+  const range = document.createRange();
+  let node = caret.startContainer;
+  let offset = caret.startOffset;
+  if (node.nodeType !== Node.TEXT_NODE) {
+    if (!node.childNodes[offset]) {
+      return null;
+    }
+    range.selectNode(node.childNodes[offset]);
+    return range;
+  }
+  // At the start of a line WebKit can answer with the end of the text before
+  // it, so the search goes on into the texts that follow.
+  const texts = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+  texts.currentNode = node;
+  for (; node; node = texts.nextNode(), offset = 0) {
+    const index = node.data.slice(offset).search(/\S/);
+    if (index < 0) {
+      continue;
+    }
+    range.setStart(node, offset + index);
+    range.setEnd(node, offset + index + 1);
+    if (range.getClientRects().length > 0) {
       return range;
     }
   }

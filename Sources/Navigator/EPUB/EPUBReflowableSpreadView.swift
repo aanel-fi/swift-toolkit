@@ -555,13 +555,20 @@ final class EPUBReflowableSpreadView: EPUBSpreadView {
           range.selectNode(child);
           return range.getClientRects().length > 0 ? range : null;
         }
-        for (var i = caret.startOffset; i < node.length; i += 1) {
-          if (/\\s/.test(node.data[i])) {
+        // At the start of a line WebKit can answer with the end of the text
+        // before it, so the search goes on into the texts that follow.
+        var texts = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+        texts.currentNode = node;
+        for (var from = caret.startOffset; node; node = texts.nextNode(), from = 0) {
+          var index = node.data.slice(from).search(/\\S/);
+          if (index < 0) {
             continue;
           }
-          range.setStart(node, i);
-          range.setEnd(node, i + 1);
-          return range.getClientRects().length > 0 ? range : null;
+          range.setStart(node, from + index);
+          range.setEnd(node, from + index + 1);
+          if (range.getClientRects().length > 0) {
+            return range;
+          }
         }
         return null;
       }
