@@ -128,10 +128,34 @@ struct EPUBResizeTests {
         #expect(try await reader.visibleWords().first == start)
     }
 
-    /// A page of a wide image has no text to hold. The turn is still one page.
-    @Test(arguments: [1, -1])
-    func turnsOnePageWithoutTextToHold(direction: Int) async throws {
+    /// A follow can come between a page's landing and its capture. The page before
+    /// is then not the place that it keeps.
+    @Test func followsAJumpWithinAPageThatHasJustLanded() async throws {
         let reader = try await Reader(scroll: false, size: Self.portrait)
+        defer { reader.close() }
+        try await reader.move(chapter: 1, share: 0.5)
+
+        let word = await reader.runInPage("""
+        window.scrollBy(window.innerWidth, 0);
+        var words = Array.from(document.querySelectorAll("span[id^=w]")).filter(function (word) {
+          var left = word.getBoundingClientRect().left;
+          return left >= 0 && left < window.innerWidth;
+        });
+        var last = words[words.length - 1].id;
+        readium.scrollToId(last, true);
+        setFontSize();
+        return last.slice(1);
+        """) as? String
+        try await reader.settle()
+
+        #expect(try await reader.visibleWords().contains("1:\(#require(word))"))
+    }
+
+    /// A page of a wide image has no text to hold. The turn is still one page, from
+    /// the page at the same share of the chapter.
+    @Test(arguments: [1, -1], [true, false])
+    func turnsOnePageWithoutTextToHold(direction: Int, resizing: Bool) async throws {
+        let reader = try await Reader(scroll: false, size: Self.small)
         defer { reader.close() }
         try await reader.move(chapter: 1, share: 0.5)
 
@@ -142,18 +166,22 @@ struct EPUBResizeTests {
         window.scrollBy(window.innerWidth, 0);
         """)
         try await reader.settle()
-        let before = await reader.runInPage("return Math.round(window.scrollX / window.innerWidth);") as? Int
         await reader.runInPage("""
+        window.fromShare = window.scrollX / document.scrollingElement.scrollWidth;
         readium.turnPage(\(direction) * window.innerWidth, true);
-        setTimeout(function () {
-          window.scrollBy(\(direction) * 0.7 * window.innerWidth, 0);
-          setFontSize();
-        }, 60);
+        window.scrollBy(\(direction) * 0.7 * window.innerWidth, 0);
+        \(resizing ? "" : "setFontSize();")
         """)
+        if resizing {
+            reader.resize(to: Self.portrait)
+        }
         try await reader.settle()
 
-        let after = await reader.runInPage("return Math.round(window.scrollX / window.innerWidth);") as? Int
-        #expect(try #require(after) == #require(before) + direction)
+        let turned = await reader.runInPage("""
+        var from = Math.round(window.fromShare * document.scrollingElement.scrollWidth / window.innerWidth);
+        return Math.round(window.scrollX / window.innerWidth) - from;
+        """) as? Int
+        #expect(turned == direction)
     }
 
     /// In right-to-left text the bounding box of a paragraph that runs over

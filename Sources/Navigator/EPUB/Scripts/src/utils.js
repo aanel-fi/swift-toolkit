@@ -47,9 +47,9 @@ function onViewportWidthChanged() {
   appendVirtualColumnIfNeeded();
   const move = pendingMove;
   if (move) {
-    // Kept if it can be made again, because a resized window reports its layout
-    // more than once.
-    pendingMove = move.repeat() === false ? null : move;
+    move.repeat();
+    // Kept, because a resized window reports its layout more than once.
+    pendingMove = move;
   } else if (!restorePageStart()) {
     snapCurrentPosition();
     recapturePageStart();
@@ -112,8 +112,7 @@ function recapturePageStart() {
 // once, instead of putting that page back.
 var pendingMove = null;
 
-// `repeat` makes the same move without animation, and returns false if it
-// cannot be made a second time.
+// `repeat` makes the same move without animation, any number of times.
 function didMove(animated, repeat) {
   if (!animated || !repeat) {
     pendingMove = null;
@@ -156,24 +155,23 @@ export function turnPage(offset, animated) {
     restorePageStart();
   }
   const from = pageStart;
-  const fromPage = Math.round(window.scrollX / window.innerWidth);
+  // Where the turn starts if there is no text to find it by.
+  const fromShare = window.scrollX / document.scrollingElement.scrollWidth;
   window.scrollBy({ left: offset, behavior: animated ? "smooth" : "instant" });
   didMove(animated, () => {
-    let isRepeatable = true;
     if (previous) {
-      isRepeatable = previous.repeat() !== false;
+      previous.repeat();
     } else {
       pageStart = from;
       if (!restorePageStart()) {
-        // The animation may have left the page by now.
-        document.scrollingElement.scrollLeft = fromPage * window.innerWidth;
-        isRepeatable = false;
+        const { scrollWidth } = document.scrollingElement;
+        const page = Math.round((fromShare * scrollWidth) / window.innerWidth);
+        document.scrollingElement.scrollLeft = page * window.innerWidth;
       }
     }
     document.scrollingElement.scrollLeft +=
       Math.sign(offset) * window.innerWidth;
     recapturePageStart();
-    return isRepeatable;
   });
 }
 
@@ -438,9 +436,13 @@ function scrollToRect(rect, animated, repeat) {
   } else {
     const left = pageOffsetOfRect(rect);
     const isOnPage = Math.abs(left - window.scrollX) < 1;
-    if (isOnPage && pageStart?.layout === layoutKey()) {
-      // Nothing moves, so the page's held text stays the reader's place. The
-      // scroll stops an animated move that has only started.
+    // A page that has just come on the screen is not held yet.
+    const isHeld =
+      pageStart?.layout === layoutKey() &&
+      Math.abs(pageStart.scrollX - window.scrollX) < 1;
+    if (isOnPage && isHeld) {
+      // Nothing moves, so the held text stays the reader's place. Asking for a
+      // scroll ends an animated one that has only started.
       document.scrollingElement.scrollTo({ left, behavior: "instant" });
       pendingMove = null;
     } else {
