@@ -280,6 +280,10 @@ final class ContinuousPaginationView: UIView, Loggable, PaginationContainerView 
             // finishes exactly on the target sentence; any explicit user
             // navigation cancels this task and supersedes.
             for _ in 0 ..< 12 {
+                // Cancelled before it first ran.
+                if Task.isCancelled {
+                    return
+                }
                 let landed = await self.goToIndex(
                     index,
                     location: location,
@@ -337,6 +341,10 @@ final class ContinuousPaginationView: UIView, Loggable, PaginationContainerView 
         // through to the estimated offset below instead of failing outright: a
         // slightly-off landing beats a dead control.
         let isReady = await waitUntilViewIsLoaded(at: index, timeout: 8.0)
+        // A reload's navigation owns the surface only until a jump cancels it.
+        if !cancelPendingReloadNavigation, Task.isCancelled {
+            return false
+        }
         synchronizeLayout()
 
         if !isReady {
@@ -365,6 +373,9 @@ final class ContinuousPaginationView: UIView, Loggable, PaginationContainerView 
             let resolved = isReady
                 ? await resolvedTargetYOffset(at: index, location: location, viewportHeight: scrollView.bounds.height, nearY: nearY)
                 : nil
+            if !cancelPendingReloadNavigation, Task.isCancelled {
+                return false
+            }
             // aanel: a READY page whose text anchor cannot be resolved
             // (markup-heavy sentences, transient layout races, a freshly
             // reloaded webview still settling) and which carries no

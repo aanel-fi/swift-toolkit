@@ -209,6 +209,38 @@ struct ContinuousPaginationViewTests {
         #expect(paginationView.currentIndex == 1)
     }
 
+    /// The jump comes while the reload waits for its page. A busy main thread
+    /// stretches that wait past the jump's landing.
+    @MainActor
+    @Test("a reload's navigation does not land after the jump that cancelled it")
+    func cancelledReloadNavigationDoesNotLand() async {
+        let delegate = TestPaginationDelegate(
+            pageHeights: [100, 100, 100, 100],
+            loadDelayNanoseconds: 100_000_000
+        )
+        let paginationView = makePaginationView(
+            delegate: delegate,
+            frame: CGRect(x: 0, y: 0, width: 320, height: 100)
+        )
+
+        paginationView.reloadAtIndex(3, location: .start, pageCount: 4, readingProgression: .ltr)
+        try? await Task.sleep(nanoseconds: 20_000_000)
+        let busy = Task { @MainActor in
+            while !Task.isCancelled {
+                usleep(4000)
+                await Task.yield()
+            }
+        }
+        let didJump = await paginationView.goToIndex(1, location: .start, options: .none)
+        try? await Task.sleep(nanoseconds: 1_000_000_000)
+        busy.cancel()
+
+        #expect(didJump)
+        #expect(!delegate.recordedCauses.contains(.restore))
+        #expect(abs(paginationView.viewportRect.minY - 100) < 0.5)
+        #expect(paginationView.currentIndex == 1)
+    }
+
     /// aanel: the container half of the "centring may cross a seam" invariant.
     /// A page view is allowed to return a target BEYOND its own
     /// `pageHeight - viewportHeight` — that is what
