@@ -135,14 +135,17 @@ function didMove(animated, repeat) {
   }, 1000);
 }
 
-// The reader's finger takes over from an animated move.
-window.addEventListener(
-  "touchstart",
-  () => {
-    pendingMove = null;
-  },
-  { passive: true, capture: true }
-);
+// The reader's finger takes over from an animated move once it drags. The page's
+// own scrolling cancels the touch.
+for (const type of ["touchmove", "touchcancel"]) {
+  window.addEventListener(
+    type,
+    () => {
+      pendingMove = null;
+    },
+    { passive: true, capture: true }
+  );
+}
 
 // Scrolls by one page, `offset` being its signed width.
 export function turnPage(offset, animated) {
@@ -153,6 +156,7 @@ export function turnPage(offset, animated) {
     restorePageStart();
   }
   const from = pageStart;
+  const fromPage = Math.round(window.scrollX / window.innerWidth);
   window.scrollBy({ left: offset, behavior: animated ? "smooth" : "instant" });
   didMove(animated, () => {
     let isRepeatable = true;
@@ -161,7 +165,8 @@ export function turnPage(offset, animated) {
     } else {
       pageStart = from;
       if (!restorePageStart()) {
-        snapCurrentPosition();
+        // The animation may have left the page by now.
+        document.scrollingElement.scrollLeft = fromPage * window.innerWidth;
         isRepeatable = false;
       }
     }
@@ -432,9 +437,15 @@ function scrollToRect(rect, animated, repeat) {
     scrollTo({ top: rect.top + window.scrollY, animated });
   } else {
     const left = pageOffsetOfRect(rect);
-    // A move within the page has no animation to wait for.
     const isOnPage = Math.abs(left - window.scrollX) < 1;
-    scrollTo({ left, animated: animated && !isOnPage, repeat });
+    if (isOnPage && pageStart?.layout === layoutKey()) {
+      // Nothing moves, so the page's held text stays the reader's place. The
+      // scroll stops an animated move that has only started.
+      document.scrollingElement.scrollTo({ left, behavior: "instant" });
+      pendingMove = null;
+    } else {
+      scrollTo({ left, animated, repeat });
+    }
   }
 
   return true;

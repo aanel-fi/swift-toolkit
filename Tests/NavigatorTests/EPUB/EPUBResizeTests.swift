@@ -108,6 +108,54 @@ struct EPUBResizeTests {
         #expect(try await reader.visibleWords().contains("1:\(before)"))
     }
 
+    /// Read-along follows the narration with jumps to text that is often on the
+    /// page already. Such a jump moves nothing, so it does not change the place.
+    @Test(arguments: [0.3, 0.45, 0.6, 0.75])
+    func keepsThePlaceAcrossAJumpWithinThePage(share: Double) async throws {
+        let reader = try await Reader(scroll: false, size: Self.portrait)
+        defer { reader.close() }
+        try await reader.move(chapter: 1, share: share)
+        let start = try #require(try await reader.visibleWords().first)
+
+        reader.resize(to: Self.small)
+        try await reader.settle()
+        let last = try #require(try await reader.visibleWords().last).split(separator: ":")[1]
+        await reader.runInPage("readium.scrollToId('w\(last)', true);")
+        try await reader.settle()
+        reader.resize(to: Self.portrait)
+        try await reader.settle()
+
+        #expect(try await reader.visibleWords().first == start)
+    }
+
+    /// A page of a wide image has no text to hold. The turn is still one page.
+    @Test(arguments: [1, -1])
+    func turnsOnePageWithoutTextToHold(direction: Int) async throws {
+        let reader = try await Reader(scroll: false, size: Self.portrait)
+        defer { reader.close() }
+        try await reader.move(chapter: 1, share: 0.5)
+
+        // Text that cannot be hit is not found as the page's start. Animations do
+        // not run in the test host, so the script moves the page part of the way.
+        await reader.runInPage("""
+        document.caretRangeFromPoint = function () { return null; };
+        window.scrollBy(window.innerWidth, 0);
+        """)
+        try await reader.settle()
+        let before = await reader.runInPage("return Math.round(window.scrollX / window.innerWidth);") as? Int
+        await reader.runInPage("""
+        readium.turnPage(\(direction) * window.innerWidth, true);
+        setTimeout(function () {
+          window.scrollBy(\(direction) * 0.7 * window.innerWidth, 0);
+          setFontSize();
+        }, 60);
+        """)
+        try await reader.settle()
+
+        let after = await reader.runInPage("return Math.round(window.scrollX / window.innerWidth);") as? Int
+        #expect(try #require(after) == #require(before) + direction)
+    }
+
     /// In right-to-left text the bounding box of a paragraph that runs over
     /// several pages starts on the last of them.
     @Test func jumpsToTheFirstPageOfARightToLeftParagraph() async throws {
