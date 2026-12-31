@@ -44,13 +44,12 @@ window.addEventListener(
 );
 
 function onViewportWidthChanged() {
-  viewportWidth = window.innerWidth;
   appendVirtualColumnIfNeeded();
-  const move = currentMove();
+  const move = pendingMove;
   if (move) {
-    move.repeat();
-    // A resized window reports its layout more than once.
-    pendingMove = move;
+    // Kept if it can be made again, because a resized window reports its layout
+    // more than once.
+    pendingMove = move.repeat() === false ? null : move;
   } else if (!restorePageStart()) {
     snapCurrentPosition();
     recapturePageStart();
@@ -113,27 +112,41 @@ function recapturePageStart() {
 // once, instead of putting that page back.
 var pendingMove = null;
 
-function currentMove() {
-  // Longer than WebKit's scroll animation, whose end is not reported.
-  if (pendingMove && performance.now() - pendingMove.startedAt > 1000) {
-    pendingMove = null;
-  }
-  return pendingMove;
-}
-
-// `repeat` makes the same move without animation.
+// `repeat` makes the same move without animation, and returns false if it
+// cannot be made a second time.
 function didMove(animated, repeat) {
-  if (animated && repeat) {
-    pendingMove = { repeat, startedAt: performance.now() };
-  } else {
+  if (!animated || !repeat) {
     pendingMove = null;
     recapturePageStart();
+    return;
   }
+  const move = { repeat };
+  pendingMove = move;
+  // Longer than WebKit's scroll animation, whose end is not reported. The frame
+  // lets a layout that took longer than that be observed first.
+  setTimeout(() => {
+    requestAnimationFrame(() => {
+      setTimeout(() => {
+        if (pendingMove === move) {
+          pendingMove = null;
+        }
+      });
+    });
+  }, 1000);
 }
+
+// The reader's finger takes over from an animated move.
+window.addEventListener(
+  "touchstart",
+  () => {
+    pendingMove = null;
+  },
+  { passive: true, capture: true }
+);
 
 // Scrolls by one page, `offset` being its signed width.
 export function turnPage(offset, animated) {
-  const previous = currentMove();
+  const previous = pendingMove;
   // The turn is from the reader's page, which a layout not yet observed may
   // have moved to another offset.
   if (!previous && pageStart && pageStart.layout !== layoutKey()) {
@@ -142,15 +155,20 @@ export function turnPage(offset, animated) {
   const from = pageStart;
   window.scrollBy({ left: offset, behavior: animated ? "smooth" : "instant" });
   didMove(animated, () => {
+    let isRepeatable = true;
     if (previous) {
-      previous.repeat();
+      isRepeatable = previous.repeat() !== false;
     } else {
       pageStart = from;
-      restorePageStart();
+      if (!restorePageStart()) {
+        snapCurrentPosition();
+        isRepeatable = false;
+      }
     }
     document.scrollingElement.scrollLeft +=
       Math.sign(offset) * window.innerWidth;
     recapturePageStart();
+    return isRepeatable;
   });
 }
 
@@ -256,7 +274,6 @@ function appendVirtualColumnIfNeeded() {
 
 var lastKnownProgressions;
 var ticking = false;
-var viewportWidth = 0;
 
 /**
  * First and last progressions in range [0 - 1].
@@ -353,9 +370,7 @@ export function scrollToId(id, animated) {
     return false;
   }
 
-  scrollToRect(element.getBoundingClientRect(), animated, () =>
-    scrollToId(id, false)
-  );
+  scrollToRect(firstRect(element), animated, () => scrollToId(id, false));
   return true;
 }
 
@@ -401,16 +416,25 @@ export function scrollToLocator(locator, animated) {
 }
 
 function scrollToRange(range, animated) {
-  return scrollToRect(range.getBoundingClientRect(), animated, () =>
+  return scrollToRect(firstRect(range), animated, () =>
     scrollToRange(range, false)
   );
+}
+
+// Where an element or a range starts. Its bounding box starts on its last page
+// when right-to-left text runs over several.
+function firstRect(target) {
+  return target.getClientRects()[0] ?? target.getBoundingClientRect();
 }
 
 function scrollToRect(rect, animated, repeat) {
   if (isScrollModeEnabled()) {
     scrollTo({ top: rect.top + window.scrollY, animated });
   } else {
-    scrollTo({ left: pageOffsetOfRect(rect), animated, repeat });
+    const left = pageOffsetOfRect(rect);
+    // A move within the page has no animation to wait for.
+    const isOnPage = Math.abs(left - window.scrollX) < 1;
+    scrollTo({ left, animated: animated && !isOnPage, repeat });
   }
 
   return true;
@@ -468,7 +492,7 @@ function scrollTo({ left, top, animated, repeat } = {}) {
 function snapOffset(offset) {
   const delta = isRTL() ? -1 : 1;
   const value = offset + delta;
-  return value - (value % viewportWidth);
+  return value - (value % window.innerWidth);
 }
 
 function snapCurrentPosition() {
