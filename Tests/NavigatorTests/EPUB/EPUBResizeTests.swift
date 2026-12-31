@@ -63,6 +63,46 @@ struct EPUBResizeTests {
         #expect(try await reader.visibleWords().first == start)
     }
 
+    /// WebKit can report offset 0 for a frame after a resize, though the page was
+    /// put back. The script does what was recorded in the app.
+    @Test(arguments: [false, true])
+    func keepsThePageWhenAnOutdatedOffsetIsReported(readerTurnsAfterwards: Bool) async throws {
+        let reader = try await Reader(scroll: false, size: Self.portrait)
+        defer { reader.close() }
+        try await reader.move(chapter: 1, share: 0.3)
+        let start = try #require(try await reader.visibleWords().first)
+        await reader.runInPage("""
+        window.addEventListener("resize", () => setTimeout(() => {
+          const x = window.scrollX;
+          window.scrollTo(0, 0);
+          setTimeout(() => window.scrollTo(x, 0), 50);
+        }, 50), { once: true });
+        """)
+
+        reader.resize(to: Self.small)
+        try await reader.settle()
+        // The page has to start with other text, or losing the place cannot show.
+        let small = try await reader.visibleWords()
+        #expect(small.first != start)
+        #expect(small.contains(start))
+
+        if readerTurnsAfterwards {
+            // A scroll the page is not told about, as a finger's.
+            await reader.runInPage("window.scrollBy(window.innerWidth, 0);")
+            try await reader.settle()
+            try await Task.sleep(nanoseconds: 600_000_000)
+            let turned = try #require(try await reader.visibleWords().first)
+            #expect(!small.contains(turned))
+            reader.resize(to: Self.portrait)
+            try await reader.settle()
+            #expect(try await reader.visibleWords().contains(turned))
+        } else {
+            reader.resize(to: Self.portrait)
+            try await reader.settle()
+            #expect(try await reader.visibleWords().first == start)
+        }
+    }
+
     /// Smaller text takes the chapter's last page away, and WebKit can then report
     /// the old offset, now past the end, after the page was put back. The test
     /// scrolls there itself, because WebKit does not do it every time.
