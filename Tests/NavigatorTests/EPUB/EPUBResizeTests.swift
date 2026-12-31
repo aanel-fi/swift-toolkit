@@ -63,6 +63,26 @@ struct EPUBResizeTests {
         #expect(try await reader.visibleWords().first == start)
     }
 
+    /// Smaller text takes the chapter's last page away, and WebKit can then report
+    /// the old offset, now past the end, after the page was put back. The test
+    /// scrolls there itself, because WebKit does not do it every time.
+    @Test func keepsTheLastPageWhenAnOffsetPastTheEndIsReported() async throws {
+        let reader = try await Reader(scroll: false, size: Self.portrait)
+        defer { reader.close() }
+        try await reader.move(chapter: 1, share: 0.9)
+        let start = try #require(try await reader.visibleWords().first)
+
+        reader.setFontSize(0.9)
+        try await reader.settle()
+        // The page has to start with other text, or losing the place cannot show.
+        #expect(try await reader.visibleWords().first != start)
+        #expect(try await reader.scrollPastTheEndAndBack())
+
+        reader.setFontSize(1)
+        try await reader.settle()
+        #expect(try await reader.visibleWords().first == start)
+    }
+
     /// An app that fades the top of the surface names where the text can first be
     /// read. The line there stays readable, whichever way the text re-wraps.
     @Test(arguments: [0.3, 0.6], [EPUBResizeTests.portrait, EPUBResizeTests.small])
@@ -320,6 +340,20 @@ private final class Reader {
           \(script)
         })();
         """).get()
+    }
+
+    /// Whether the page reported an offset past its last page meanwhile.
+    func scrollPastTheEndAndBack() async throws -> Bool {
+        let scrollView = try #require(views(of: WKWebView.self).first {
+            window.bounds.contains(CGPoint(x: origin($0).x + 1, y: origin($0).y + 1))
+        }).scrollView
+        let offset = scrollView.contentOffset
+        scrollView.contentOffset.x = scrollView.contentSize.width
+        try await Task.sleep(nanoseconds: 300_000_000)
+        let isPast = await runInPage("return window.scrollX >= document.scrollingElement.scrollWidth;") as? Bool
+        scrollView.contentOffset = offset
+        try await settle()
+        return isPast == true
     }
 
     /// Moves to `share` of a chapter: Sivut by a jump, Rulla by moving the

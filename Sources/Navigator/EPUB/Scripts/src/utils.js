@@ -92,6 +92,12 @@ function capturePageStart() {
       return;
     }
   }
+  // Past the last page. When the text gets shorter, WebKit can report the old
+  // offset once more after the page was put back.
+  const { scrollWidth } = document.scrollingElement;
+  if (Math.abs(scrollX) > scrollWidth - window.innerWidth + 1) {
+    return;
+  }
   // In the middle of a page turn.
   const pageOffset = Math.abs(scrollX) % window.innerWidth;
   if (pageOffset > 1 && pageOffset < window.innerWidth - 1) {
