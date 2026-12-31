@@ -749,7 +749,8 @@ final class ContinuousPaginationView: UIView, Loggable, PaginationContainerView 
     private func aanelTrackTopLine() {
         if let line = aanelTopLine {
             let y = yOffset(before: line.index) + line.y - scrollView.contentOffset.y
-            aanelTopLine?.screenY = y / max(scrollView.bounds.height, 1)
+            // Not the current bounds: a new size stops a glide before its layout.
+            aanelTopLine?.screenY = y / max(aanelLaidOutSize.height, 1)
         }
     }
 
@@ -964,7 +965,13 @@ final class ContinuousPaginationView: UIView, Loggable, PaginationContainerView 
         aanelDriftGlideAnimator = nil
         let wasAdjustingContentOffset = isAdjustingContentOffset
         isAdjustingContentOffset = true
+        // The glide animates the bounds' origin, and stopping it puts the whole
+        // bounds back to what is on the screen, the size from before a resize too.
+        let size = scrollView.bounds.size
         animator.stopAnimation(true)
+        if scrollView.bounds.size != size {
+            scrollView.bounds.size = size
+        }
         isAdjustingContentOffset = wasAdjustingContentOffset
         // The line was captured or tracked for the glide's target.
         aanelTopLineIsStale = true

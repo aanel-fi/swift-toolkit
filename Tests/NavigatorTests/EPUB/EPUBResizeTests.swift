@@ -54,7 +54,7 @@ struct EPUBResizeTests {
         try await reader.move(chapter: 1, share: 0.6)
         let start = try #require(try await reader.visibleWords().first)
 
-        for fontSize in [1.5, 1.0, 1.75, 1.0] {
+        for fontSize in [1.5, 1.0, 0.7, 1.75, 1.0] {
             reader.setFontSize(fontSize)
             try await reader.settle()
             let words = try await reader.visibleWords()
