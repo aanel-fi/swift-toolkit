@@ -63,6 +63,29 @@ struct EPUBResizeTests {
         #expect(try await reader.visibleWords().first == start)
     }
 
+    /// An app that fades the top of the surface names where the text can first be
+    /// read. The line there stays readable, whichever way the text re-wraps.
+    @Test(arguments: [0.3, 0.6], [EPUBResizeTests.portrait, EPUBResizeTests.small])
+    func keepsTheFirstReadableLine(share: Double, size: CGSize) async throws {
+        let top = 0.12
+        let reader = try await Reader(scroll: true, size: size, readingTop: top)
+        defer { reader.close() }
+        try await reader.move(chapter: 1, share: share)
+        let start = try #require(try await reader.visibleWords(below: top).first)
+
+        for next in [Self.small, Self.portrait, Self.landscape, Self.half, size] {
+            reader.resize(to: next)
+            try await reader.settle()
+            #expect(try await reader.visibleWords(below: top - 0.005).contains(start), "\(start) at \(next)")
+        }
+        for fontSize in [0.7, 1.75, 1.0] {
+            reader.setFontSize(fontSize)
+            try await reader.settle()
+            #expect(try await reader.visibleWords(below: top - 0.005).contains(start), "\(start) at \(fontSize)")
+        }
+        #expect(try await reader.visibleWords(below: top - 0.005).first == start)
+    }
+
     /// A move made while the page has not seen its new layout yet, or that is
     /// still animated when the new layout comes, is not undone by it.
     @Test(arguments: [
@@ -237,7 +260,7 @@ private final class Reader {
 
     /// Opens a book of three chapters. In each, short lines come first and long
     /// paragraphs after them, so a width change does not lengthen it evenly.
-    init(scroll: Bool, rtl: Bool = false, size: CGSize) async throws {
+    init(scroll: Bool, rtl: Bool = false, size: CGSize, readingTop: CGFloat = 0) async throws {
         self.scroll = scroll
         func chapter(_ index: Int) -> String {
             var word = 0
@@ -264,7 +287,7 @@ private final class Reader {
         navigator = try EPUBNavigatorViewController(
             publication: publication,
             initialLocation: nil,
-            config: .init(preferences: .init(scroll: scroll))
+            config: .init(preferences: .init(scroll: scroll), aanelContinuousReadingTop: readingTop)
         )
         let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
         window = scene.map { UIWindow(windowScene: $0) } ?? UIWindow()
@@ -334,10 +357,12 @@ private final class Reader {
     }
 
     /// The words that are whole on the screen, in reading order, as
-    /// `chapter:number`.
-    func visibleWords() async throws -> [String] {
+    /// `chapter:number`. `top` leaves out a share of the screen's height.
+    func visibleWords(below top: CGFloat = 0) async throws -> [String] {
         var words: [String] = []
-        let screen = navigator.view.bounds
+        var screen = navigator.view.bounds
+        screen.origin.y += screen.height * top
+        screen.size.height *= 1 - top
         for webView in views(of: WKWebView.self).sorted(by: { origin($0).y < origin($1).y }) {
             let rect = webView.convert(screen, from: navigator.view).intersection(webView.bounds)
             guard !rect.isNull, rect.width > 1, rect.height > 1 else { continue }
