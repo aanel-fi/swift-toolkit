@@ -270,7 +270,10 @@ final class ContinuousPaginationView: UIView, Loggable, PaginationContainerView 
             }
 
             defer {
-                self.pendingReloadNavigationTask = nil
+                // Once cancelled, the property can hold a later reload's task.
+                if !Task.isCancelled {
+                    self.pendingReloadNavigationTask = nil
+                }
             }
 
             // aanel: goToIndex reports FAILURE for provisional landings

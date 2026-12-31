@@ -212,8 +212,8 @@ struct ContinuousPaginationViewTests {
     /// The jump comes while the reload waits for its page. A busy main thread
     /// stretches that wait past the jump's landing.
     @MainActor
-    @Test("a reload's navigation does not land after the jump that cancelled it")
-    func cancelledReloadNavigationDoesNotLand() async {
+    @Test("a reload's navigation does not land after the jump that cancelled it", arguments: [1, 2])
+    func cancelledReloadNavigationDoesNotLand(reloads: Int) async {
         let delegate = TestPaginationDelegate(
             pageHeights: [100, 100, 100, 100],
             loadDelayNanoseconds: 100_000_000
@@ -223,7 +223,9 @@ struct ContinuousPaginationViewTests {
             frame: CGRect(x: 0, y: 0, width: 320, height: 100)
         )
 
-        paginationView.reloadAtIndex(3, location: .start, pageCount: 4, readingProgression: .ltr)
+        for _ in 0 ..< reloads {
+            paginationView.reloadAtIndex(3, location: .start, pageCount: 4, readingProgression: .ltr)
+        }
         try? await Task.sleep(nanoseconds: 20_000_000)
         let busy = Task { @MainActor in
             while !Task.isCancelled {

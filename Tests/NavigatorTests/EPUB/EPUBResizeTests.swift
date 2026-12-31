@@ -103,6 +103,33 @@ struct EPUBResizeTests {
         }
     }
 
+    /// A finger turns the page right after a resize, and the window or the text
+    /// changes again at once, as in the middle of a window drag.
+    @Test func keepsAPageTurnedBetweenTwoSizeChanges() async throws {
+        let reader = try await Reader(scroll: false, size: Self.portrait)
+        defer { reader.close() }
+        try await reader.move(chapter: 1, share: 0.3)
+        await reader.runInPage("""
+        window.addEventListener("resize", () => setTimeout(() => {
+          window.dispatchEvent(new Event("touchmove"));
+          window.scrollBy(window.innerWidth, 0);
+          setTimeout(() => {
+            window.turnedTo = [...document.querySelectorAll("span")].find((word) => {
+              const { left } = word.getClientRects()[0];
+              return left >= 0 && left < window.innerWidth;
+            }).id;
+            setFontSize();
+          }, 100);
+        }, 100), { once: true });
+        """)
+
+        reader.resize(to: Self.small)
+        try await Task.sleep(nanoseconds: 700_000_000)
+        try await reader.settle()
+        let turnedTo = try #require(await reader.runInPage("return window.turnedTo;") as? String)
+        #expect(try await reader.visibleWords().contains("1:" + turnedTo.dropFirst()))
+    }
+
     /// Smaller text takes the chapter's last page away, and WebKit can then report
     /// the old offset, now past the end, after the page was put back. The test
     /// scrolls there itself, because WebKit does not do it every time.
