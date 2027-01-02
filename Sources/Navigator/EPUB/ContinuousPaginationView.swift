@@ -98,7 +98,8 @@ final class ContinuousPaginationView: UIView, Loggable, PaginationContainerView 
     // aanel-top-line: the line the reader's place is kept on when the text
     // re-wraps (a new window size or font size, an image that arrives late).
     // `y` is its offset in the page, as laid out in `pageHeights`, and
-    // `screenY` its distance from the top of the viewport. Captured where the
+    // `screenY` its distance from the top of the viewport, as a share of the
+    // viewport's height: what covers the top grows with it. Captured where the
     // reader comes to rest and never re-captured by a re-wrap, so repeated size
     // changes do not add up to a drift.
     private struct AanelTopLine {
@@ -107,6 +108,8 @@ final class ContinuousPaginationView: UIView, Loggable, PaginationContainerView 
         var screenY: CGFloat
     }
 
+    /// See `EPUBNavigatorViewController.Configuration.aanelContinuousReadingTop`.
+    private let aanelReadingTop: CGFloat
     private var aanelTopLine: AanelTopLine?
     private var aanelTopLineIsStale = true
     private var aanelLaidOutSize: CGSize = .zero
@@ -119,8 +122,10 @@ final class ContinuousPaginationView: UIView, Loggable, PaginationContainerView 
         frame: CGRect,
         preloadPreviousPositionCount: Int,
         preloadNextPositionCount: Int,
-        isScrollEnabled: Bool
+        isScrollEnabled: Bool,
+        aanelReadingTop: CGFloat = 0
     ) {
+        self.aanelReadingTop = min(max(aanelReadingTop, 0), 1)
         self.preloadPreviousPositionCount = preloadPreviousPositionCount
         self.preloadNextPositionCount = preloadNextPositionCount
         self.isScrollEnabled = isScrollEnabled
@@ -265,7 +270,10 @@ final class ContinuousPaginationView: UIView, Loggable, PaginationContainerView 
             }
 
             defer {
-                self.pendingReloadNavigationTask = nil
+                // Once cancelled, the property can hold a later reload's task.
+                if !Task.isCancelled {
+                    self.pendingReloadNavigationTask = nil
+                }
             }
 
             // aanel: goToIndex reports FAILURE for provisional landings
@@ -275,6 +283,10 @@ final class ContinuousPaginationView: UIView, Loggable, PaginationContainerView 
             // finishes exactly on the target sentence; any explicit user
             // navigation cancels this task and supersedes.
             for _ in 0 ..< 12 {
+                // Cancelled before it first ran.
+                if Task.isCancelled {
+                    return
+                }
                 let landed = await self.goToIndex(
                     index,
                     location: location,
@@ -332,6 +344,10 @@ final class ContinuousPaginationView: UIView, Loggable, PaginationContainerView 
         // through to the estimated offset below instead of failing outright: a
         // slightly-off landing beats a dead control.
         let isReady = await waitUntilViewIsLoaded(at: index, timeout: 8.0)
+        // A reload's navigation owns the surface only until a jump cancels it.
+        if !cancelPendingReloadNavigation, Task.isCancelled {
+            return false
+        }
         synchronizeLayout()
 
         if !isReady {
@@ -360,6 +376,9 @@ final class ContinuousPaginationView: UIView, Loggable, PaginationContainerView 
             let resolved = isReady
                 ? await resolvedTargetYOffset(at: index, location: location, viewportHeight: scrollView.bounds.height, nearY: nearY)
                 : nil
+            if !cancelPendingReloadNavigation, Task.isCancelled {
+                return false
+            }
             // aanel: a READY page whose text anchor cannot be resolved
             // (markup-heavy sentences, transient layout races, a freshly
             // reloaded webview still settling) and which carries no
@@ -733,7 +752,7 @@ final class ContinuousPaginationView: UIView, Loggable, PaginationContainerView 
         guard
             let line = aanelTopLine,
             (loadedViews[line.index] as? ContinuousPageView)?.aanelTopLineY != nil,
-            !aanelTopLineIsStale || (-1 ... scrollView.bounds.height).contains(line.screenY)
+            !aanelTopLineIsStale || (-0.001 ... 1).contains(line.screenY)
         else {
             return nil
         }
@@ -743,7 +762,9 @@ final class ContinuousPaginationView: UIView, Loggable, PaginationContainerView 
     /// aanel-top-line: records where on the screen the line is now.
     private func aanelTrackTopLine() {
         if let line = aanelTopLine {
-            aanelTopLine?.screenY = yOffset(before: line.index) + line.y - scrollView.contentOffset.y
+            let y = yOffset(before: line.index) + line.y - scrollView.contentOffset.y
+            // Not the current bounds: a new size stops a glide before its layout.
+            aanelTopLine?.screenY = y / max(aanelLaidOutSize.height, 1)
         }
     }
 
@@ -753,7 +774,7 @@ final class ContinuousPaginationView: UIView, Loggable, PaginationContainerView 
         guard let line = aanelHeldTopLine else {
             return false
         }
-        let y = clampYOffset(yOffset(before: line.index) + line.y - line.screenY)
+        let y = clampYOffset(yOffset(before: line.index) + line.y - line.screenY * scrollView.bounds.height)
         guard abs(y - scrollView.contentOffset.y) > 0.5 else {
             return true
         }
@@ -771,7 +792,7 @@ final class ContinuousPaginationView: UIView, Loggable, PaginationContainerView 
         return true
     }
 
-    /// aanel-top-line: takes the first line of the viewport as the one to hold,
+    /// aanel-top-line: takes the first line below the reading top as the one to hold,
     /// from the first visible page that has one, if the surface has scrolled
     /// since the last capture.
     private func aanelCaptureTopLineIfNeeded(from firstIndex: Int = 0) {
@@ -780,11 +801,12 @@ final class ContinuousPaginationView: UIView, Loggable, PaginationContainerView 
             return
         }
         let offset = scrollView.contentOffset.y
+        let readingTop = offset + aanelReadingTop * scrollView.bounds.height
         let visible = loadedViews.keys.sorted().first { index in
             let minY = yOffset(before: index)
             return index >= firstIndex
                 && minY < offset + scrollView.bounds.height
-                && minY + pageHeight(at: index) > offset
+                && minY + pageHeight(at: index) > readingTop
         }
         guard
             let index = visible,
@@ -797,8 +819,11 @@ final class ContinuousPaginationView: UIView, Loggable, PaginationContainerView 
             return
         }
 
-        let top = offset - yOffset(before: index)
-        view.aanelCaptureTopLine(from: max(top, 0), to: top + scrollView.bounds.height) { [weak self, weak view] capture in
+        let pageMinY = yOffset(before: index)
+        view.aanelCaptureTopLine(
+            from: max(readingTop - pageMinY, 0),
+            to: offset - pageMinY + scrollView.bounds.height
+        ) { [weak self, weak view] capture in
             guard let self, let view, loadedViews[index] === view else {
                 return
             }
@@ -954,7 +979,13 @@ final class ContinuousPaginationView: UIView, Loggable, PaginationContainerView 
         aanelDriftGlideAnimator = nil
         let wasAdjustingContentOffset = isAdjustingContentOffset
         isAdjustingContentOffset = true
+        // The glide animates the bounds' origin, and stopping it puts the whole
+        // bounds back to what is on the screen, the size from before a resize too.
+        let size = scrollView.bounds.size
         animator.stopAnimation(true)
+        if scrollView.bounds.size != size {
+            scrollView.bounds.size = size
+        }
         isAdjustingContentOffset = wasAdjustingContentOffset
         // The line was captured or tracked for the glide's target.
         aanelTopLineIsStale = true

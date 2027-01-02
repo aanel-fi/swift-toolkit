@@ -44,6 +44,7 @@ window.addEventListener(
 );
 
 function onViewportWidthChanged() {
+  layoutChangedAt = performance.now();
   appendVirtualColumnIfNeeded();
   const move = pendingMove;
   if (move) {
@@ -71,6 +72,13 @@ function layoutKey() {
   ].join("x");
 }
 
+// For a moment after a new layout, WebKit can report an outdated offset, often 0,
+// although the page was put back, and then the right one again. An offset
+// reported in that time is looked at only after it, unless a finger moves the page.
+const LAYOUT_SETTLE_MS = 500;
+var layoutChangedAt = -Infinity;
+var settleTimer = null;
+
 function capturePageStart() {
   if (
     readium.isFixedLayout ||
@@ -91,6 +99,18 @@ function capturePageStart() {
     if (Math.abs(pageStart.scrollX - scrollX) < 1) {
       return;
     }
+    const wait = layoutChangedAt + LAYOUT_SETTLE_MS - performance.now();
+    if (wait > 0) {
+      clearTimeout(settleTimer);
+      settleTimer = setTimeout(capturePageStart, wait);
+      return;
+    }
+  }
+  // Past the last page. When the text gets shorter, WebKit can report the old
+  // offset once more after the page was put back.
+  const { scrollWidth } = document.scrollingElement;
+  if (Math.abs(scrollX) > scrollWidth - window.innerWidth + 1) {
+    return;
   }
   // In the middle of a page turn.
   const pageOffset = Math.abs(scrollX) % window.innerWidth;
@@ -141,6 +161,8 @@ for (const type of ["touchmove", "touchcancel"]) {
     type,
     () => {
       pendingMove = null;
+      // An offset reported from here on is the reader's.
+      layoutChangedAt = -Infinity;
     },
     { passive: true, capture: true }
   );

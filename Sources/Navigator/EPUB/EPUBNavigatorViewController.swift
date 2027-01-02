@@ -82,6 +82,12 @@ open class EPUBNavigatorViewController: InputObservableViewController,
         /// Number of positions (as in `Publication.positionList`) to preload after the current page.
         public var preloadNextPositionCount: Int
 
+        /// aanel: where the text can first be read on a continuous scroll
+        /// surface, as a share of its height from the top. An app that fades or
+        /// covers the top sets it, so that the line kept on the screen when the
+        /// text re-wraps is one the reader sees.
+        public var aanelContinuousReadingTop: CGFloat
+
         /// Supported HTML decoration templates.
         public var decorationTemplates: [Decoration.Style.Id: HTMLDecorationTemplate]
 
@@ -107,6 +113,7 @@ open class EPUBNavigatorViewController: InputObservableViewController,
             ],
             preloadPreviousPositionCount: Int = 2,
             preloadNextPositionCount: Int = 6,
+            aanelContinuousReadingTop: CGFloat = 0,
             decorationTemplates: [Decoration.Style.Id: HTMLDecorationTemplate] = HTMLDecorationTemplate.defaultTemplates(),
             fontFamilyDeclarations: [AnyHTMLFontFamilyDeclaration] = [],
             readiumCSSRSProperties: CSSRSProperties = CSSRSProperties(),
@@ -119,6 +126,7 @@ open class EPUBNavigatorViewController: InputObservableViewController,
             self.contentInset = contentInset
             self.preloadPreviousPositionCount = preloadPreviousPositionCount
             self.preloadNextPositionCount = preloadNextPositionCount
+            self.aanelContinuousReadingTop = aanelContinuousReadingTop
             self.decorationTemplates = decorationTemplates
             self.fontFamilyDeclarations = fontFamilyDeclarations
             self.readiumCSSRSProperties = readiumCSSRSProperties
@@ -586,7 +594,8 @@ open class EPUBNavigatorViewController: InputObservableViewController,
                 frame: .zero,
                 preloadPreviousPositionCount: preloadPrevious,
                 preloadNextPositionCount: preloadNext,
-                isScrollEnabled: isPaginationViewScrollingEnabled
+                isScrollEnabled: isPaginationViewScrollingEnabled,
+                aanelReadingTop: config.aanelContinuousReadingTop
             )
         } else {
             PaginationView(

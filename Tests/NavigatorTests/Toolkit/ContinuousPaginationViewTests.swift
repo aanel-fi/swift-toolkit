@@ -209,6 +209,40 @@ struct ContinuousPaginationViewTests {
         #expect(paginationView.currentIndex == 1)
     }
 
+    /// The jump comes while the reload waits for its page. A busy main thread
+    /// stretches that wait past the jump's landing.
+    @MainActor
+    @Test("a reload's navigation does not land after the jump that cancelled it", arguments: [1, 2])
+    func cancelledReloadNavigationDoesNotLand(reloads: Int) async {
+        let delegate = TestPaginationDelegate(
+            pageHeights: [100, 100, 100, 100],
+            loadDelayNanoseconds: 100_000_000
+        )
+        let paginationView = makePaginationView(
+            delegate: delegate,
+            frame: CGRect(x: 0, y: 0, width: 320, height: 100)
+        )
+
+        for _ in 0 ..< reloads {
+            paginationView.reloadAtIndex(3, location: .start, pageCount: 4, readingProgression: .ltr)
+        }
+        try? await Task.sleep(nanoseconds: 20_000_000)
+        let busy = Task { @MainActor in
+            while !Task.isCancelled {
+                usleep(4000)
+                await Task.yield()
+            }
+        }
+        let didJump = await paginationView.goToIndex(1, location: .start, options: .none)
+        try? await Task.sleep(nanoseconds: 1_000_000_000)
+        busy.cancel()
+
+        #expect(didJump)
+        #expect(!delegate.recordedCauses.contains(.restore))
+        #expect(abs(paginationView.viewportRect.minY - 100) < 0.5)
+        #expect(paginationView.currentIndex == 1)
+    }
+
     /// aanel: the container half of the "centring may cross a seam" invariant.
     /// A page view is allowed to return a target BEYOND its own
     /// `pageHeight - viewportHeight` — that is what
@@ -580,6 +614,38 @@ struct ContinuousPaginationViewTests {
         #expect(delegate.unlabelledCallCount == 0)
     }
 
+    /// A new size stops the glide before the new layout. The held line's place is
+    /// then still the one of the old size.
+    @MainActor
+    @Test("a line held during a drift glide keeps its share of the height when the view grows")
+    func growingDuringAGlideKeepsTheLinesShare() async throws {
+        let delegate = TestPaginationDelegate(pageHeights: [2000, 2000, 2000], locatorTargetOffset: 20)
+        let paginationView = makePaginationView(
+            delegate: delegate,
+            frame: CGRect(x: 0, y: 0, width: 320, height: 400),
+            aanelReadingTop: 0.12
+        )
+        paginationView.reloadAtIndex(1, location: .start, pageCount: 3, readingProgression: .ltr)
+        await waitUntil { delegate.recordedCauses.contains(.restore) }
+        await waitForQuiet(delegate)
+        #expect(abs(paginationView.viewportRect.minY - 2000) < 0.5)
+
+        // 20 of 400 is within the range that glides.
+        let didGlide = await paginationView.goToIndex(
+            1, location: .locator(Self.followLocator), options: .init(animated: true)
+        )
+        #expect(didGlide)
+        paginationView.frame.size.height = 800
+        paginationView.layoutIfNeeded()
+
+        #expect(paginationView.viewportRect.height == 800)
+        let page = try #require(paginationView.loadedViews[1] as? TestContinuousPageView)
+        let line = try #require(page.aanelTopLineY)
+        // 0.12, and up to 0.05 more when the line was captured for the glide's end.
+        let share = (2000 + line - paginationView.viewportRect.minY) / 800
+        #expect((0.115 ... 0.175).contains(share), "share \(share)")
+    }
+
     /// A read-along follow locator: a text anchor and nothing else. No
     /// `locations`, so no progression — see `readAlong.ts` `textOnlyLocator`.
     private static var followLocator: Locator {
@@ -592,12 +658,13 @@ struct ContinuousPaginationViewTests {
 }
 
 @MainActor
-private func makePaginationView(delegate: TestPaginationDelegate, frame: CGRect) -> ContinuousPaginationView {
+private func makePaginationView(delegate: TestPaginationDelegate, frame: CGRect, aanelReadingTop: CGFloat = 0) -> ContinuousPaginationView {
     let paginationView = ContinuousPaginationView(
         frame: frame,
         preloadPreviousPositionCount: 1,
         preloadNextPositionCount: 1,
-        isScrollEnabled: true
+        isScrollEnabled: true,
+        aanelReadingTop: aanelReadingTop
     )
     paginationView.delegate = delegate
     paginationView.frame = frame
@@ -747,6 +814,14 @@ private final class TestContinuousPageView: UIView, ContinuousPageView {
 
     func preferredHeight(for width: CGFloat) -> CGFloat {
         height
+    }
+
+    /// A line starts at every offset.
+    private(set) var aanelTopLineY: CGFloat?
+
+    func aanelCaptureTopLine(from top: CGFloat, to bottom: CGFloat, completion: @escaping (AanelTopLineCapture) -> Void) {
+        aanelTopLineY = top
+        completion(.line(y: top))
     }
 
     // aanel: this MUST carry `nearY:` to satisfy `ContinuousPageView`. Until

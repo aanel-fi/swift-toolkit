@@ -54,13 +54,123 @@ struct EPUBResizeTests {
         try await reader.move(chapter: 1, share: 0.6)
         let start = try #require(try await reader.visibleWords().first)
 
-        for fontSize in [1.5, 1.0, 1.75, 1.0] {
+        for fontSize in [1.5, 1.0, 0.7, 1.75, 1.0] {
             reader.setFontSize(fontSize)
             try await reader.settle()
             let words = try await reader.visibleWords()
             #expect(words.contains(start), "\(start) at \(fontSize), on screen \(words.first ?? "-")...\(words.last ?? "-")")
         }
         #expect(try await reader.visibleWords().first == start)
+    }
+
+    /// WebKit can report offset 0 for a frame after a resize, though the page was
+    /// put back. The script does what was recorded in the app.
+    @Test(arguments: [false, true])
+    func keepsThePageWhenAnOutdatedOffsetIsReported(readerTurnsAfterwards: Bool) async throws {
+        let reader = try await Reader(scroll: false, size: Self.portrait)
+        defer { reader.close() }
+        try await reader.move(chapter: 1, share: 0.3)
+        let start = try #require(try await reader.visibleWords().first)
+        await reader.runInPage("""
+        window.addEventListener("resize", () => setTimeout(() => {
+          const x = window.scrollX;
+          window.scrollTo(0, 0);
+          setTimeout(() => window.scrollTo(x, 0), 50);
+        }, 50), { once: true });
+        """)
+
+        reader.resize(to: Self.small)
+        try await reader.settle()
+        // The page has to start with other text, or losing the place cannot show.
+        let small = try await reader.visibleWords()
+        #expect(small.first != start)
+        #expect(small.contains(start))
+
+        if readerTurnsAfterwards {
+            // A scroll the page is not told about, as a finger's.
+            await reader.runInPage("window.scrollBy(window.innerWidth, 0);")
+            try await reader.settle()
+            try await Task.sleep(nanoseconds: 600_000_000)
+            let turned = try #require(try await reader.visibleWords().first)
+            #expect(!small.contains(turned))
+            reader.resize(to: Self.portrait)
+            try await reader.settle()
+            #expect(try await reader.visibleWords().contains(turned))
+        } else {
+            reader.resize(to: Self.portrait)
+            try await reader.settle()
+            #expect(try await reader.visibleWords().first == start)
+        }
+    }
+
+    /// A finger turns the page right after a resize, and the window or the text
+    /// changes again at once, as in the middle of a window drag.
+    @Test func keepsAPageTurnedBetweenTwoSizeChanges() async throws {
+        let reader = try await Reader(scroll: false, size: Self.portrait)
+        defer { reader.close() }
+        try await reader.move(chapter: 1, share: 0.3)
+        await reader.runInPage("""
+        window.addEventListener("resize", () => setTimeout(() => {
+          window.dispatchEvent(new Event("touchmove"));
+          window.scrollBy(window.innerWidth, 0);
+          setTimeout(() => {
+            window.turnedTo = [...document.querySelectorAll("span")].find((word) => {
+              const { left } = word.getClientRects()[0];
+              return left >= 0 && left < window.innerWidth;
+            }).id;
+            setFontSize();
+          }, 100);
+        }, 100), { once: true });
+        """)
+
+        reader.resize(to: Self.small)
+        try await Task.sleep(nanoseconds: 700_000_000)
+        try await reader.settle()
+        let turnedTo = try #require(await reader.runInPage("return window.turnedTo;") as? String)
+        #expect(try await reader.visibleWords().contains("1:" + turnedTo.dropFirst()))
+    }
+
+    /// Smaller text takes the chapter's last page away, and WebKit can then report
+    /// the old offset, now past the end, after the page was put back. The test
+    /// scrolls there itself, because WebKit does not do it every time.
+    @Test func keepsTheLastPageWhenAnOffsetPastTheEndIsReported() async throws {
+        let reader = try await Reader(scroll: false, size: Self.portrait)
+        defer { reader.close() }
+        try await reader.move(chapter: 1, share: 0.9)
+        let start = try #require(try await reader.visibleWords().first)
+
+        reader.setFontSize(0.9)
+        try await reader.settle()
+        // The page has to start with other text, or losing the place cannot show.
+        #expect(try await reader.visibleWords().first != start)
+        #expect(try await reader.scrollPastTheEndAndBack())
+
+        reader.setFontSize(1)
+        try await reader.settle()
+        #expect(try await reader.visibleWords().first == start)
+    }
+
+    /// An app that fades the top of the surface names where the text can first be
+    /// read. The line there stays readable, whichever way the text re-wraps.
+    @Test(arguments: [0.3, 0.6], [EPUBResizeTests.portrait, EPUBResizeTests.small])
+    func keepsTheFirstReadableLine(share: Double, size: CGSize) async throws {
+        let top = 0.12
+        let reader = try await Reader(scroll: true, size: size, readingTop: top)
+        defer { reader.close() }
+        try await reader.move(chapter: 1, share: share)
+        let start = try #require(try await reader.visibleWords(below: top).first)
+
+        for next in [Self.small, Self.portrait, Self.landscape, Self.half, size] {
+            reader.resize(to: next)
+            try await reader.settle()
+            #expect(try await reader.visibleWords(below: top - 0.005).contains(start), "\(start) at \(next)")
+        }
+        for fontSize in [0.7, 1.75, 1.0] {
+            reader.setFontSize(fontSize)
+            try await reader.settle()
+            #expect(try await reader.visibleWords(below: top - 0.005).contains(start), "\(start) at \(fontSize)")
+        }
+        #expect(try await reader.visibleWords(below: top - 0.005).first == start)
     }
 
     /// A move made while the page has not seen its new layout yet, or that is
@@ -237,7 +347,7 @@ private final class Reader {
 
     /// Opens a book of three chapters. In each, short lines come first and long
     /// paragraphs after them, so a width change does not lengthen it evenly.
-    init(scroll: Bool, rtl: Bool = false, size: CGSize) async throws {
+    init(scroll: Bool, rtl: Bool = false, size: CGSize, readingTop: CGFloat = 0) async throws {
         self.scroll = scroll
         func chapter(_ index: Int) -> String {
             var word = 0
@@ -264,7 +374,7 @@ private final class Reader {
         navigator = try EPUBNavigatorViewController(
             publication: publication,
             initialLocation: nil,
-            config: .init(preferences: .init(scroll: scroll))
+            config: .init(preferences: .init(scroll: scroll), aanelContinuousReadingTop: readingTop)
         )
         let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
         window = scene.map { UIWindow(windowScene: $0) } ?? UIWindow()
@@ -297,6 +407,20 @@ private final class Reader {
           \(script)
         })();
         """).get()
+    }
+
+    /// Whether the page reported an offset past its last page meanwhile.
+    func scrollPastTheEndAndBack() async throws -> Bool {
+        let scrollView = try #require(views(of: WKWebView.self).first {
+            window.bounds.contains(CGPoint(x: origin($0).x + 1, y: origin($0).y + 1))
+        }).scrollView
+        let offset = scrollView.contentOffset
+        scrollView.contentOffset.x = scrollView.contentSize.width
+        try await Task.sleep(nanoseconds: 300_000_000)
+        let isPast = await runInPage("return window.scrollX >= document.scrollingElement.scrollWidth;") as? Bool
+        scrollView.contentOffset = offset
+        try await settle()
+        return isPast == true
     }
 
     /// Moves to `share` of a chapter: Sivut by a jump, Rulla by moving the
@@ -334,10 +458,12 @@ private final class Reader {
     }
 
     /// The words that are whole on the screen, in reading order, as
-    /// `chapter:number`.
-    func visibleWords() async throws -> [String] {
+    /// `chapter:number`. `top` leaves out a share of the screen's height.
+    func visibleWords(below top: CGFloat = 0) async throws -> [String] {
         var words: [String] = []
-        let screen = navigator.view.bounds
+        var screen = navigator.view.bounds
+        screen.origin.y += screen.height * top
+        screen.size.height *= 1 - top
         for webView in views(of: WKWebView.self).sorted(by: { origin($0).y < origin($1).y }) {
             let rect = webView.convert(screen, from: navigator.view).intersection(webView.bounds)
             guard !rect.isNull, rect.width > 1, rect.height > 1 else { continue }
