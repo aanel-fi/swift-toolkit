@@ -1,0 +1,268 @@
+//
+//  Copyright 2026 Readium Foundation. All rights reserved.
+//  Use of this source code is governed by the BSD-style license
+//  available in the top-level LICENSE file of the project.
+//
+
+@testable import ReadiumNavigator
+import ReadiumShared
+import Testing
+import UIKit
+import WebKit
+
+/// aanel: the text at the top of the screen stays on screen when the text
+/// re-wraps, because the navigator's size or the font size changed, and it does
+/// not drift however many times that happens.
+@MainActor
+@Suite(.serialized)
+struct EPUBResizeTests {
+    private static let portrait = CGSize(width: 820, height: 1180)
+    private static let landscape = CGSize(width: 1180, height: 820)
+    private static let small = CGSize(width: 430, height: 850)
+    private static let half = CGSize(width: 600, height: 1180)
+
+    /// `share` is the depth in the chapter; the last chapter covers the end of
+    /// the book, where the surface cannot scroll further.
+    @Test(arguments: [
+        (scroll: true, rtl: false, chapter: 1, share: 0.3),
+        (scroll: true, rtl: false, chapter: 1, share: 0.93),
+        (scroll: true, rtl: false, chapter: 2, share: 0.8),
+        (scroll: true, rtl: true, chapter: 1, share: 0.6),
+        (scroll: false, rtl: false, chapter: 1, share: 0.6),
+        (scroll: false, rtl: false, chapter: 1, share: 0.95),
+        (scroll: false, rtl: true, chapter: 1, share: 0.6),
+    ])
+    func keepsTheTopLineAcrossWindowSizes(scroll: Bool, rtl: Bool, chapter: Int, share: Double) async throws {
+        let reader = try await Reader(scroll: scroll, rtl: rtl, size: Self.portrait)
+        defer { reader.close() }
+        try await reader.move(chapter: chapter, share: share)
+        let start = try #require(try await reader.visibleWords().first)
+
+        for size in [Self.small, Self.portrait, Self.half, Self.small, Self.landscape, Self.portrait] {
+            reader.resize(to: size)
+            try await reader.settle()
+            let words = try await reader.visibleWords()
+            #expect(words.contains(start), "\(start) at \(size), on screen \(words.first ?? "-")...\(words.last ?? "-")")
+        }
+        #expect(try await reader.visibleWords().first == start)
+    }
+
+    @Test(arguments: [true, false])
+    func keepsTheTopLineAcrossFontSizes(scroll: Bool) async throws {
+        let reader = try await Reader(scroll: scroll, size: Self.portrait)
+        defer { reader.close() }
+        try await reader.move(chapter: 1, share: 0.6)
+        let start = try #require(try await reader.visibleWords().first)
+
+        for fontSize in [1.5, 1.0, 1.75, 1.0] {
+            reader.setFontSize(fontSize)
+            try await reader.settle()
+            let words = try await reader.visibleWords()
+            #expect(words.contains(start), "\(start) at \(fontSize), on screen \(words.first ?? "-")...\(words.last ?? "-")")
+        }
+        #expect(try await reader.visibleWords().first == start)
+    }
+
+    /// A move made while the page has not seen its new layout yet, or that is
+    /// still animated when the new layout comes, is not undone by it.
+    @Test(arguments: [
+        "setFontSize(); readium.scrollToId('w1900', false);",
+        "readium.scrollToId('w1900', true); setTimeout(setFontSize, 60);",
+        "setFontSize(); readium.scrollToId('w1900', true);",
+    ])
+    func keepsAJumpMadeDuringARewrap(script: String) async throws {
+        let reader = try await Reader(scroll: false, size: Self.portrait)
+        defer { reader.close() }
+        try await reader.move(chapter: 1, share: 0.2)
+
+        await reader.runDuringRewrap(script)
+        try await reader.settle()
+
+        #expect(try await reader.visibleWords().contains("1:1900"))
+    }
+
+    /// As above for a page turn: the reader is on the page after the one that
+    /// holds the old page's first word in the new layout.
+    @Test(arguments: [
+        "setFontSize(); readium.turnPage(window.innerWidth, false);",
+        "readium.turnPage(window.innerWidth, true); setTimeout(setFontSize, 60);",
+        "setFontSize(); readium.turnPage(window.innerWidth, true);",
+    ])
+    func keepsAPageTurnMadeDuringARewrap(script: String) async throws {
+        let reader = try await Reader(scroll: false, size: Self.portrait)
+        defer { reader.close() }
+        try await reader.move(chapter: 1, share: 0.6)
+        let number = { (word: String) in Int(word.split(separator: ":")[1]) ?? 0 }
+        let before = try await number(#require(reader.visibleWords().first))
+
+        await reader.runDuringRewrap(script)
+        try await reader.settle()
+
+        let after = try await number(#require(reader.visibleWords().first))
+        #expect(after > before)
+    }
+
+    /// A place the reader moves to after a size change is the one that is kept
+    /// from then on.
+    @Test(arguments: [true, false])
+    func followsTheReaderAfterASizeChange(scroll: Bool) async throws {
+        let reader = try await Reader(scroll: scroll, size: Self.portrait)
+        defer { reader.close() }
+        try await reader.move(chapter: 1, share: 0.3)
+        let before = try #require(try await reader.visibleWords().first)
+        reader.resize(to: Self.small)
+        try await reader.settle()
+
+        #expect(await reader.navigator.goForward(options: .init(animated: false)))
+        try await reader.settle()
+        let moved = try #require(try await reader.visibleWords().first)
+        #expect(moved != before)
+
+        for size in [Self.portrait, Self.small] {
+            reader.resize(to: size)
+            try await reader.settle()
+            #expect(try await reader.visibleWords().contains(moved))
+        }
+    }
+}
+
+@MainActor
+private final class Reader {
+    let navigator: EPUBNavigatorViewController
+    let window: UIWindow
+    private let scroll: Bool
+
+    /// Opens a book of three chapters. In each, short lines come first and long
+    /// paragraphs after them, so a width change does not lengthen it evenly.
+    init(scroll: Bool, rtl: Bool = false, size: CGSize) async throws {
+        self.scroll = scroll
+        func chapter(_ index: Int) -> String {
+            var word = 0
+            func words(_ count: Int) -> String {
+                (0 ..< count).map { _ in
+                    word += 1
+                    return "<span id=\"w\(word)\">sana\(word)</span>"
+                }.joined(separator: " ")
+            }
+            let short = (0 ..< 60).map { _ in "<p>\(words(2))</p>" }.joined()
+            let long = (0 ..< 20).map { _ in "<p>\(words(100))</p>" }.joined()
+            return "<html xmlns=\"http://www.w3.org/1999/xhtml\"\(rtl ? " dir=\"rtl\" lang=\"ar\"" : "")><head><title>\(index)</title></head><body>\(short)\(long)</body></html>"
+        }
+        let hrefs = (0 ..< 3).map { AnyURL(string: "chapter\($0).xhtml")! }
+        let publication = Publication(
+            manifest: Manifest(
+                metadata: Metadata(title: "Resize", languages: [rtl ? "ar" : "fi"], readingProgression: rtl ? .rtl : .ltr),
+                readingOrder: hrefs.map { Link(href: $0.string, mediaType: .xhtml) }
+            ),
+            container: CompositeContainer(hrefs.enumerated().map { index, href in
+                SingleResourceContainer(resource: DataResource(string: chapter(index)), at: href)
+            })
+        )
+        navigator = try EPUBNavigatorViewController(
+            publication: publication,
+            initialLocation: nil,
+            config: .init(preferences: .init(scroll: scroll))
+        )
+        let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+        window = scene.map { UIWindow(windowScene: $0) } ?? UIWindow()
+        window.frame = CGRect(origin: .zero, size: size)
+        window.rootViewController = navigator
+        window.makeKeyAndVisible()
+        try await settle()
+    }
+
+    func close() {
+        window.isHidden = true
+        window.rootViewController = nil
+    }
+
+    func resize(to size: CGSize) {
+        window.frame = CGRect(origin: .zero, size: size)
+        window.layoutIfNeeded()
+    }
+
+    func setFontSize(_ fontSize: Double) {
+        navigator.submitPreferences(.init(fontSize: fontSize, scroll: scroll))
+    }
+
+    /// Runs a script in the current page; its `setFontSize()` re-wraps the text.
+    func runDuringRewrap(_ script: String) async {
+        _ = await navigator.evaluateJavaScript("""
+        (function () {
+          function setFontSize() { readium.setCSSProperties({ "--USER__fontSize": "150%" }); }
+          \(script)
+        })();
+        """)
+    }
+
+    /// Moves to `share` of a chapter: Sivut by a jump, Rulla by moving the
+    /// scroll surface itself, as a finger does.
+    func move(chapter: Int, share: Double) async throws {
+        let locator = Locator(
+            href: AnyURL(string: "chapter\(chapter).xhtml")!, mediaType: .xhtml,
+            locations: .init(progression: scroll ? 0 : share)
+        )
+        _ = await navigator.go(to: locator, options: .init(animated: false))
+        try await settle()
+        guard scroll else { return }
+
+        let surface = try #require(views(of: UIScrollView.self).first)
+        let page = try #require(views(of: WKWebView.self).compactMap(\.superview).first {
+            abs($0.frame.minY - surface.contentOffset.y) < 2
+        })
+        surface.contentOffset.y = page.frame.minY + page.frame.height * share
+        try await settle()
+    }
+
+    /// Waits until the words on screen have stayed the same for 0.8 seconds. The
+    /// limit is long because the first web view of a run can start slowly on CI.
+    func settle() async throws {
+        var previous: [String] = []
+        var stable = 0
+        for _ in 0 ..< 600 {
+            try await Task.sleep(nanoseconds: 100_000_000)
+            let current = try await visibleWords()
+            stable = (!current.isEmpty && current == previous) ? stable + 1 : 0
+            previous = current
+            if stable >= 8 { return }
+        }
+        throw Failure.timeout
+    }
+
+    /// The words that are whole on the screen, in reading order, as
+    /// `chapter:number`.
+    func visibleWords() async throws -> [String] {
+        var words: [String] = []
+        let screen = navigator.view.bounds
+        for webView in views(of: WKWebView.self).sorted(by: { origin($0).y < origin($1).y }) {
+            let rect = webView.convert(screen, from: navigator.view).intersection(webView.bounds)
+            guard !rect.isNull, rect.width > 1, rect.height > 1 else { continue }
+            let script = """
+            (function () {
+              var ids = [];
+              var spans = document.querySelectorAll('span[id^=w]');
+              for (var i = 0; i < spans.length; i++) {
+                var r = spans[i].getBoundingClientRect();
+                if (r.left >= \(rect.minX - 1) && r.right <= \(rect.maxX + 1) && r.top >= \(rect.minY - 1) && r.bottom <= \(rect.maxY + 1)) { ids.push(spans[i].id.slice(1)); }
+              }
+              return ids.map(function (id) { return document.title + ':' + id; });
+            })()
+            """
+            await words += (try? webView.evaluateJavaScript(script) as? [String]) ?? []
+        }
+        return words
+    }
+
+    private func origin(_ view: UIView) -> CGPoint {
+        view.convert(CGPoint.zero, to: navigator.view)
+    }
+
+    private func views<T: UIView>(of type: T.Type) -> [T] {
+        func find(_ view: UIView) -> [T] {
+            ((view as? T).map { [$0] } ?? []) + view.subviews.flatMap(find)
+        }
+        return find(navigator.view)
+    }
+
+    private enum Failure: Error { case timeout }
+}

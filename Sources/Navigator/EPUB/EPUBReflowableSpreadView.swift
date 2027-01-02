@@ -521,8 +521,105 @@ final class EPUBReflowableSpreadView: EPUBSpreadView {
         );
       }
 
+      // aanel: the line the reader's place is kept on while the text re-wraps,
+      // as a DOM range of its first character. A share of the chapter's height
+      // names another line after a re-wrap, because the text does not lengthen
+      // evenly.
+      var topLine = null;
+      // Identifies the last measure handed to the native side. The native
+      // offsets describe that layout and no other, so a line is only looked up
+      // while it still stands.
+      var layout = { id: 0 };
+
+      function topOf(range) {
+        if (!range || !range.startContainer.isConnected) {
+          return null;
+        }
+        var rect = range.getClientRects()[0];
+        return rect ? rect.top + window.scrollY : null;
+      }
+
+      // The first rendered character, or the element such as an image, at or
+      // after a caret position.
+      function rangeAtCaret(caret) {
+        if (!caret) {
+          return null;
+        }
+        var node = caret.startContainer;
+        var range = document.createRange();
+        if (node.nodeType !== Node.TEXT_NODE) {
+          var child = node.childNodes[caret.startOffset];
+          if (!child) {
+            return null;
+          }
+          range.selectNode(child);
+          return range.getClientRects().length > 0 ? range : null;
+        }
+        // At the start of a line WebKit can answer with the end of the text
+        // before it, so the search goes on into the texts that follow.
+        var texts = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+        texts.currentNode = node;
+        for (var from = caret.startOffset; node; node = texts.nextNode(), from = 0) {
+          var index = node.data.slice(from).search(/\\S/);
+          if (index < 0) {
+            continue;
+          }
+          range.setStart(node, from + index);
+          range.setEnd(node, from + index + 1);
+          if (range.getClientRects().length > 0) {
+            return range;
+          }
+        }
+        return null;
+      }
+
+      // The first line that is whole below `top`; when there is none, what
+      // crosses `top`, such as an image taller than the screen.
+      function firstLine(top, bottom) {
+        var x = getComputedStyle(document.documentElement).direction === "rtl" ? window.innerWidth - 1 : 1;
+        var crossing = null;
+        var y = top + 1;
+        while (y < bottom) {
+          var range = rangeAtCaret(document.caretRangeFromPoint(x, y));
+          var rect = range && range.getClientRects()[0];
+          if (rect && rect.top >= top - 1 && rect.top < bottom) {
+            return range;
+          }
+          if (rect && rect.top < bottom && rect.bottom > y) {
+            crossing = crossing || range;
+            y = rect.bottom + 1;
+          } else {
+            y += 8;
+          }
+        }
+        return crossing;
+      }
+
       window.readiumContinuous = {
         contentHeight: contentHeight,
+        measure: function (viewportHeight) {
+          layout = {
+            id: layout.id + 1,
+            viewportHeight: viewportHeight,
+            width: window.innerWidth,
+            height: contentHeight(viewportHeight),
+          };
+          return { layout: layout.id, height: layout.height, topLine: topOf(topLine) };
+        },
+        captureTopLine: function (layoutId, top, bottom) {
+          if (
+            layoutId !== layout.id ||
+            layout.width !== window.innerWidth ||
+            layout.height !== contentHeight(layout.viewportHeight)
+          ) {
+            return null;
+          }
+          var line = firstLine(top, bottom);
+          if (line) {
+            topLine = line;
+          }
+          return { topLine: topOf(line) };
+        },
         locatorRect: function (locator) {
           var rect = rectFromLocator(locator);
           return rect ? makeRectJSON(rect) : null;
@@ -1096,8 +1193,7 @@ final class EPUBReflowableSpreadView: EPUBSpreadView {
         // `contentOffset.x` is always non-negative. A relative displacement
         // (`offsetX`) is coordinate-system agnostic and works for both LTR and
         // RTL.
-        let behavior = options.animated ? "smooth" : "instant"
-        await evaluateScript("window.scrollBy({ left: \(offsetX), behavior: '\(behavior)' });")
+        await evaluateScript("readium.turnPage(\(offsetX), \(options.animated));")
 
         if options.animated {
             // Waits for the scroll animation to finish.
@@ -1464,19 +1560,27 @@ final class EPUBReflowableSpreadView: EPUBSpreadView {
         }
 
         let viewportHeight = continuousViewportHeight
-        let result = await evaluateScript("readiumContinuous.contentHeight(\(Int(viewportHeight)));")
+        let result = await evaluateScript("readiumContinuous.measure(\(Int(viewportHeight)));")
         guard
             case let .success(value) = result,
-            let number = value as? NSNumber
+            let measure = value as? [String: Any],
+            let number = measure["height"] as? NSNumber,
+            let layout = measure["layout"] as? Int
         else {
             return
         }
+
+        aanelLayout = layout
+        aanelDocumentTopLine = (measure["topLine"] as? NSNumber).map { CGFloat(truncating: $0) }
 
         let height = Self.aanelContinuousDocumentHeight(
             measured: CGFloat(truncating: number),
             viewportHeight: viewportHeight
         )
         guard abs((measuredDocumentHeight ?? 0) - height) > 0.5 else {
+            // aanel: the text can re-wrap without a new height, and a line may
+            // be waiting for this measure to be captured.
+            onPreferredHeightChange?()
             return
         }
 
@@ -1484,6 +1588,37 @@ final class EPUBReflowableSpreadView: EPUBSpreadView {
         webViewHeightConstraint.constant = height
         setNeedsLayout()
         onPreferredHeightChange?()
+    }
+
+    /// aanel: the page's last measure, see `readiumContinuous.measure`.
+    private var aanelLayout = 0
+    private var aanelDocumentTopLine: CGFloat?
+
+    override var aanelTopLineY: CGFloat? {
+        aanelDocumentTopLine.map { $0 + aanelContinuousInsets.top }
+    }
+
+    override func aanelCaptureTopLine(from top: CGFloat, to bottom: CGFloat, completion: @escaping (AanelTopLineCapture) -> Void) {
+        guard isContinuousScrolling, isSpreadLoaded else {
+            completion(.refused)
+            return
+        }
+        let inset = aanelContinuousInsets.top
+        // `evaluateJavaScript` rather than `evaluateScript`: the caller must
+        // store the line in the same turn as this view does, before a newer
+        // measure can arrive.
+        webView.evaluateJavaScript("readiumContinuous.captureTopLine(\(aanelLayout), \(max(top - inset, 0)), \(bottom - inset));") { [weak self] value, error in
+            guard let self, error == nil, let capture = value as? [String: Any] else {
+                completion(.refused)
+                return
+            }
+            guard let line = capture["topLine"] as? NSNumber else {
+                completion(.noLine)
+                return
+            }
+            aanelDocumentTopLine = CGFloat(truncating: line)
+            completion(.line(y: aanelTopLineY ?? 0))
+        }
     }
 
     private func locatorYOffset(for locator: Locator, nearY: CGFloat?) async -> (top: CGFloat, height: CGFloat)? {

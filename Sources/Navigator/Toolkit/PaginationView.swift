@@ -34,6 +34,17 @@ protocol PageView: AnyObject {
     func go(to location: PageLocation, animated: Bool) async
 }
 
+/// aanel: the answer of `ContinuousPageView.aanelCaptureTopLine`.
+enum AanelTopLineCapture {
+    /// The line's vertical offset in the page.
+    case line(y: CGFloat)
+    /// The page has no text or image between the two offsets.
+    case noLine
+    /// The page cannot answer now, for example because it has a newer layout
+    /// than its last measure.
+    case refused
+}
+
 protocol ContinuousPageView: PageView {
     var onPreferredHeightChange: (() -> Void)? { get set }
 
@@ -44,11 +55,28 @@ protocol ContinuousPageView: PageView {
     /// Returns the vertical offset to the given internal location when the
     /// page is embedded in a continuous vertical scroll container.
     func targetYOffset(for location: PageLocation, viewportHeight: CGFloat, nearY: CGFloat?) async -> CGFloat?
+
+    /// aanel: the vertical offset, in the page, of the line last captured with
+    /// `aanelCaptureTopLine`, as of the page's last measure.
+    var aanelTopLineY: CGFloat? { get }
+
+    /// aanel: looks up the first line between two vertical offsets in the page
+    /// and follows it from then on. Without a line there, or when refused, the
+    /// line followed before stays.
+    func aanelCaptureTopLine(from top: CGFloat, to bottom: CGFloat, completion: @escaping (AanelTopLineCapture) -> Void)
 }
 
 extension ContinuousPageView {
     func targetYOffset(for location: PageLocation, viewportHeight: CGFloat, nearY: CGFloat?) async -> CGFloat? {
         nil
+    }
+
+    var aanelTopLineY: CGFloat? {
+        nil
+    }
+
+    func aanelCaptureTopLine(from top: CGFloat, to bottom: CGFloat, completion: @escaping (AanelTopLineCapture) -> Void) {
+        completion(.refused)
     }
 }
 

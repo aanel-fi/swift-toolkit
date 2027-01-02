@@ -95,6 +95,22 @@ final class ContinuousPaginationView: UIView, Loggable, PaginationContainerView 
     // contentOffset write — it must never fight the user or a real jump.
     private var aanelDriftGlideAnimator: UIViewPropertyAnimator?
 
+    // aanel-top-line: the line the reader's place is kept on when the text
+    // re-wraps (a new window size or font size, an image that arrives late).
+    // `y` is its offset in the page, as laid out in `pageHeights`, and
+    // `screenY` its distance from the top of the viewport. Captured where the
+    // reader comes to rest and never re-captured by a re-wrap, so repeated size
+    // changes do not add up to a drift.
+    private struct AanelTopLine {
+        let index: Int
+        var y: CGFloat
+        var screenY: CGFloat
+    }
+
+    private var aanelTopLine: AanelTopLine?
+    private var aanelTopLineIsStale = true
+    private var aanelLaidOutSize: CGSize = .zero
+
     var isScrollEnabled: Bool {
         didSet { scrollView.isScrollEnabled = isScrollEnabled }
     }
@@ -139,6 +155,16 @@ final class ContinuousPaginationView: UIView, Loggable, PaginationContainerView 
             return
         }
 
+        // aanel-top-line: UIKit moves the content offset by itself when a scroll
+        // view is resized. That is not the reader moving.
+        let wasAdjustingContentOffset = isAdjustingContentOffset
+        isAdjustingContentOffset = true
+        defer { isAdjustingContentOffset = wasAdjustingContentOffset }
+
+        if scrollView.bounds.size != aanelLaidOutSize {
+            aanelCancelDriftGlide()
+        }
+
         let width = scrollView.bounds.width
         var y: CGFloat = 0
 
@@ -151,7 +177,10 @@ final class ContinuousPaginationView: UIView, Loggable, PaginationContainerView 
         }
 
         scrollView.contentSize = CGSize(width: width, height: max(y, scrollView.bounds.height))
-        clampContentOffsetIfNeeded()
+        aanelLaidOutSize = scrollView.bounds.size
+        if !aanelHoldTopLine() {
+            clampContentOffsetIfNeeded()
+        }
     }
 
     override func willMove(toSuperview newSuperview: UIView?) {
@@ -210,6 +239,8 @@ final class ContinuousPaginationView: UIView, Loggable, PaginationContainerView 
         loadingIndexQueue.removeAll()
         onViewLoadedCallbacks.removeAll()
         readyViewIndices.removeAll()
+        aanelTopLine = nil
+        aanelTopLineIsStale = true
 
         for (_, view) in loadedViews {
             (view as? ContinuousPageView)?.onPreferredHeightChange = nil
@@ -548,6 +579,7 @@ final class ContinuousPaginationView: UIView, Loggable, PaginationContainerView 
         updatePageHeight(at: index)
         synchronizeLayout()
         readyViewIndices.insert(index)
+        aanelCaptureTopLineIfNeeded()
         onViewLoadedCallbacks[index]?.complete()
         onViewLoadedCallbacks[index] = nil
 
@@ -621,18 +653,41 @@ final class ContinuousPaginationView: UIView, Loggable, PaginationContainerView 
             return max(view.preferredHeight(for: scrollView.bounds.width), 1)
         }()
 
-        guard abs(newHeight - oldHeight) > 0.5 else {
+        // aanel-top-line: the page can move the line without changing height.
+        let newTopLineY: CGFloat? = {
+            guard
+                let line = aanelTopLine, line.index == index,
+                let y = (view as? ContinuousPageView)?.aanelTopLineY,
+                abs(y - line.y) > 0.5
+            else {
+                return nil
+            }
+            return y
+        }()
+
+        guard newTopLineY != nil || abs(newHeight - oldHeight) > 0.5 else {
+            aanelCaptureTopLineIfNeeded()
             return
+        }
+
+        // A glide is frozen while the held line still describes the old layout.
+        if let line = aanelHeldTopLine, index <= line.index {
+            aanelCancelDriftGlide()
         }
 
         let pageMinY = yOffset(before: index)
         let viewportMinY = viewportRect.minY
+        let isLineHeld = aanelHeldTopLine != nil
         pageHeights[index] = newHeight
+        if let newTopLineY {
+            aanelTopLine?.y = newTopLineY
+        }
 
         // aanel r17: shift by the part of the page that is ABOVE the viewport,
         // not by the whole page's delta. See
         // `aanelHeightCompensationShift` for why the difference is the bug.
-        let aanelShift = Self.aanelHeightCompensationShift(
+        // Only while no line is held: `layoutSubviews` puts a held line back.
+        let aanelShift = isLineHeld ? 0 : Self.aanelHeightCompensationShift(
             pageMinY: pageMinY,
             viewportMinY: viewportMinY,
             oldHeight: oldHeight,
@@ -657,15 +712,108 @@ final class ContinuousPaginationView: UIView, Loggable, PaginationContainerView 
             scrollView.contentOffset.y += aanelShift
             isAdjustingContentOffset = false
         }
+        if !isLineHeld {
+            aanelTrackTopLine()
+        }
 
-        setNeedsLayout()
-        layoutIfNeeded()
+        synchronizeLayout()
+        aanelCaptureTopLineIfNeeded()
         // aanel: the height re-resolution. Fires whenever a WebView finishes
         // loading and reports a real height, which happens at idle while
         // chapters preload as well as during navigation. Compensating for it
         // moves the surface under a stationary reader — a settle, never a
         // user scroll.
         delegate?.paginationViewDidUpdateViews(self, aanelCause: .settle)
+    }
+
+    /// aanel-top-line: the line, while the page that follows it is loaded. After
+    /// a scroll or a jump that took it off the screen it says nothing about the
+    /// text the reader sees, so it is not held until a new one is captured.
+    private var aanelHeldTopLine: AanelTopLine? {
+        guard
+            let line = aanelTopLine,
+            (loadedViews[line.index] as? ContinuousPageView)?.aanelTopLineY != nil,
+            !aanelTopLineIsStale || (-1 ... scrollView.bounds.height).contains(line.screenY)
+        else {
+            return nil
+        }
+        return line
+    }
+
+    /// aanel-top-line: records where on the screen the line is now.
+    private func aanelTrackTopLine() {
+        if let line = aanelTopLine {
+            aanelTopLine?.screenY = yOffset(before: line.index) + line.y - scrollView.contentOffset.y
+        }
+    }
+
+    /// aanel-top-line: puts the held line back at its place on the screen.
+    /// Returns false when no line is held.
+    private func aanelHoldTopLine() -> Bool {
+        guard let line = aanelHeldTopLine else {
+            return false
+        }
+        let y = clampYOffset(yOffset(before: line.index) + line.y - line.screenY)
+        guard abs(y - scrollView.contentOffset.y) > 0.5 else {
+            return true
+        }
+
+        // Same conflicts with a running animation as in `updatePageHeight`.
+        scrollAnimationContinuation?.resume()
+        scrollAnimationContinuation = nil
+        aanelCancelDriftGlide()
+        // Freezing a glide records a new place for the line; `y` is for this one.
+        aanelTopLine = line
+        let wasAdjustingContentOffset = isAdjustingContentOffset
+        isAdjustingContentOffset = true
+        scrollView.contentOffset.y = y
+        isAdjustingContentOffset = wasAdjustingContentOffset
+        return true
+    }
+
+    /// aanel-top-line: takes the first line of the viewport as the one to hold,
+    /// from the first visible page that has one, if the surface has scrolled
+    /// since the last capture.
+    private func aanelCaptureTopLineIfNeeded(from firstIndex: Int = 0) {
+        // Before the layout for a new size, UIKit may have moved the offset.
+        guard aanelTopLineIsStale, scrollView.bounds.size == aanelLaidOutSize else {
+            return
+        }
+        let offset = scrollView.contentOffset.y
+        let visible = loadedViews.keys.sorted().first { index in
+            let minY = yOffset(before: index)
+            return index >= firstIndex
+                && minY < offset + scrollView.bounds.height
+                && minY + pageHeight(at: index) > offset
+        }
+        guard
+            let index = visible,
+            readyViewIndices.contains(index),
+            let view = loadedViews[index] as? (UIView & ContinuousPageView),
+            // A page that has measured itself again but is not laid out yet
+            // would be searched at the wrong offset.
+            abs(max(view.preferredHeight(for: scrollView.bounds.width), 1) - pageHeight(at: index)) <= 0.5
+        else {
+            return
+        }
+
+        let top = offset - yOffset(before: index)
+        view.aanelCaptureTopLine(from: max(top, 0), to: top + scrollView.bounds.height) { [weak self, weak view] capture in
+            guard let self, let view, loadedViews[index] === view else {
+                return
+            }
+            switch capture {
+            case .refused:
+                break
+            case .noLine:
+                aanelCaptureTopLineIfNeeded(from: index + 1)
+            case let .line(y):
+                aanelTopLine = AanelTopLine(index: index, y: y, screenY: 0)
+                aanelTrackTopLine()
+                // A scroll since the request needs a capture of its own.
+                aanelTopLineIsStale = abs(scrollView.contentOffset.y - offset) > 0.5
+            }
+        }
     }
 
     // aanel: lets the navigator skip the pre-jump window rebuild when the
@@ -808,6 +956,9 @@ final class ContinuousPaginationView: UIView, Loggable, PaginationContainerView 
         isAdjustingContentOffset = true
         animator.stopAnimation(true)
         isAdjustingContentOffset = wasAdjustingContentOffset
+        // The line was captured or tracked for the glide's target.
+        aanelTopLineIsStale = true
+        aanelTrackTopLine()
     }
 
     private func setContentOffset(_ contentOffset: CGPoint, animated: Bool) async {
@@ -907,6 +1058,14 @@ extension ContinuousPaginationView: UIScrollViewDelegate {
             return
         }
 
+        // aanel-top-line: a scroll carries the held line along until a new one is
+        // captured below. A scroll view that has a new size but no new layout is
+        // not being scrolled.
+        if scrollView.bounds.size == aanelLaidOutSize {
+            aanelTopLineIsStale = true
+            aanelTrackTopLine()
+        }
+
         updateCurrentIndexFromViewport()
 
         // aanel: throttled location update. Every scroll frame lands here;
@@ -921,11 +1080,13 @@ extension ContinuousPaginationView: UIScrollViewDelegate {
         aanelTrailingLocationWorkItem?.cancel()
         if nowForEmit - aanelLastLocationEmitAt >= 0.2 {
             aanelLastLocationEmitAt = nowForEmit
+            aanelCaptureTopLineIfNeeded()
             delegate?.paginationViewDidUpdateViews(self, aanelCause: .unspecified)
         } else {
             let work = DispatchWorkItem { [weak self] in
                 guard let self = self else { return }
                 self.aanelLastLocationEmitAt = Date().timeIntervalSinceReferenceDate
+                self.aanelCaptureTopLineIfNeeded()
                 self.delegate?.paginationViewDidUpdateViews(self, aanelCause: .unspecified)
             }
             aanelTrailingLocationWorkItem = work
