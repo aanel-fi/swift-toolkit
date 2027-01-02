@@ -58,6 +58,7 @@ jobs:
         run: |
           set -eo pipefail
           for suite in EPUBContinuousCentringTests \
+                       EPUBContinuousContentHeightTests \
                        EPUBContinuousFallbackTargetTests \
                        EPUBReadAlongRestoreTargetTests; do
             if ! xcrun xcresulttool get test-results tests \
