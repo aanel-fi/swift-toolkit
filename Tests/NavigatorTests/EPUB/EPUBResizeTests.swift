@@ -69,13 +69,14 @@ struct EPUBResizeTests {
         "setFontSize(); readium.scrollToId('w1900', false);",
         "readium.scrollToId('w1900', true); setTimeout(setFontSize, 60);",
         "setFontSize(); readium.scrollToId('w1900', true);",
+        "readium.scrollToId('w1900', true); setTimeout(function () { setFontSize(); for (var t = Date.now(); Date.now() - t < 1500;) {} }, 60);",
     ])
     func keepsAJumpMadeDuringARewrap(script: String) async throws {
         let reader = try await Reader(scroll: false, size: Self.portrait)
         defer { reader.close() }
         try await reader.move(chapter: 1, share: 0.2)
 
-        await reader.runDuringRewrap(script)
+        await reader.runInPage(script)
         try await reader.settle()
 
         #expect(try await reader.visibleWords().contains("1:1900"))
@@ -95,11 +96,113 @@ struct EPUBResizeTests {
         let number = { (word: String) in Int(word.split(separator: ":")[1]) ?? 0 }
         let before = try await number(#require(reader.visibleWords().first))
 
-        await reader.runDuringRewrap(script)
+        await reader.runInPage(script)
         try await reader.settle()
 
         let after = try await number(#require(reader.visibleWords().first))
         #expect(after > before)
+
+        // One page only: the page before holds the old page's first word.
+        await reader.runInPage("readium.turnPage(-window.innerWidth, false);")
+        try await reader.settle()
+        #expect(try await reader.visibleWords().contains("1:\(before)"))
+    }
+
+    /// Read-along follows the narration with jumps to text that is often on the
+    /// page already. Such a jump moves nothing, so it does not change the place.
+    @Test(arguments: [0.3, 0.45, 0.6, 0.75])
+    func keepsThePlaceAcrossAJumpWithinThePage(share: Double) async throws {
+        let reader = try await Reader(scroll: false, size: Self.portrait)
+        defer { reader.close() }
+        try await reader.move(chapter: 1, share: share)
+        let start = try #require(try await reader.visibleWords().first)
+
+        reader.resize(to: Self.small)
+        try await reader.settle()
+        let last = try #require(try await reader.visibleWords().last).split(separator: ":")[1]
+        await reader.runInPage("readium.scrollToId('w\(last)', true);")
+        try await reader.settle()
+        reader.resize(to: Self.portrait)
+        try await reader.settle()
+
+        #expect(try await reader.visibleWords().first == start)
+    }
+
+    /// A follow can come between a page's landing and its capture. The page before
+    /// is then not the place that it keeps.
+    @Test func followsAJumpWithinAPageThatHasJustLanded() async throws {
+        let reader = try await Reader(scroll: false, size: Self.portrait)
+        defer { reader.close() }
+        try await reader.move(chapter: 1, share: 0.5)
+
+        let word = await reader.runInPage("""
+        window.scrollBy(window.innerWidth, 0);
+        var words = Array.from(document.querySelectorAll("span[id^=w]")).filter(function (word) {
+          var left = word.getBoundingClientRect().left;
+          return left >= 0 && left < window.innerWidth;
+        });
+        var last = words[words.length - 1].id;
+        readium.scrollToId(last, true);
+        setFontSize();
+        return last.slice(1);
+        """) as? String
+        try await reader.settle()
+
+        #expect(try await reader.visibleWords().contains("1:\(#require(word))"))
+    }
+
+    /// A page of a wide image has no text to hold. The turn is still one page, from
+    /// the page at the same share of the chapter.
+    @Test(arguments: [1, -1], [true, false])
+    func turnsOnePageWithoutTextToHold(direction: Int, resizing: Bool) async throws {
+        let reader = try await Reader(scroll: false, size: Self.small)
+        defer { reader.close() }
+        try await reader.move(chapter: 1, share: 0.5)
+
+        // Text that cannot be hit is not found as the page's start. Animations do
+        // not run in the test host, so the script moves the page part of the way.
+        await reader.runInPage("""
+        document.caretRangeFromPoint = function () { return null; };
+        window.scrollBy(window.innerWidth, 0);
+        """)
+        try await reader.settle()
+        await reader.runInPage("""
+        window.fromShare = window.scrollX / document.scrollingElement.scrollWidth;
+        readium.turnPage(\(direction) * window.innerWidth, true);
+        window.scrollBy(\(direction) * 0.7 * window.innerWidth, 0);
+        \(resizing ? "" : "setFontSize();")
+        """)
+        if resizing {
+            reader.resize(to: Self.portrait)
+        }
+        try await reader.settle()
+
+        let turned = await reader.runInPage("""
+        var from = Math.round(window.fromShare * document.scrollingElement.scrollWidth / window.innerWidth);
+        return Math.round(window.scrollX / window.innerWidth) - from;
+        """) as? Int
+        #expect(turned == direction)
+    }
+
+    /// In right-to-left text the bounding box of a paragraph that runs over
+    /// several pages starts on the last of them.
+    @Test func jumpsToTheFirstPageOfARightToLeftParagraph() async throws {
+        let reader = try await Reader(scroll: false, rtl: true, size: Self.small)
+        defer { reader.close() }
+        try await reader.move(chapter: 1, share: 0)
+
+        await reader.runInPage("""
+        var p = Array.from(document.querySelectorAll("p")).find(function (p) {
+          return p.children.length === 100 && p.getBoundingClientRect().width > window.innerWidth;
+        });
+        window.firstWord = p.children[0].id;
+        p.id = "long";
+        readium.scrollToId("long", false);
+        """)
+        try await reader.settle()
+
+        let word = await reader.runInPage("return window.firstWord.slice(1);") as? String
+        #expect(try await reader.visibleWords().contains("1:\(#require(word))"))
     }
 
     /// A place the reader moves to after a size change is the one that is kept
@@ -186,13 +289,14 @@ private final class Reader {
     }
 
     /// Runs a script in the current page; its `setFontSize()` re-wraps the text.
-    func runDuringRewrap(_ script: String) async {
-        _ = await navigator.evaluateJavaScript("""
+    @discardableResult
+    func runInPage(_ script: String) async -> Any? {
+        try? await navigator.evaluateJavaScript("""
         (function () {
           function setFontSize() { readium.setCSSProperties({ "--USER__fontSize": "150%" }); }
           \(script)
         })();
-        """)
+        """).get()
     }
 
     /// Moves to `share` of a chapter: Sivut by a jump, Rulla by moving the
